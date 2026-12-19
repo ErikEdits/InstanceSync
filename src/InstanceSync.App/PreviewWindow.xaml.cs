@@ -68,8 +68,10 @@ public partial class PreviewWindow : Window
             var waiting = group.Max(r => r.Waiting);
             var held = group.Sum(r => r.Held.Sum(h => h.Count));
             var bytes = group.Sum(r => r.Bytes);
+            var touched = group.Sum(r => r.Touched);
             var row = new PreviewRowVm { Name = name };
             if (copies > 0) row.Chips.Add(Chip(Loc.T("preview.copy", copies, PathUtil.FormatBytes(bytes)), "Accent"));
+            if (touched > 0) row.Chips.Add(Chip(Loc.T("preview.touch", touched), "Faint"));
             if (replaced > 0) row.Chips.Add(Chip(Loc.T("preview.replace", replaced), "Warn"));
             if (deletes > 0) row.Chips.Add(Chip(Loc.T("preview.delete", deletes), "Danger"));
             if (held > 0) row.Chips.Add(Chip(Loc.T("preview.held", held), "Danger"));
@@ -80,7 +82,38 @@ public partial class PreviewWindow : Window
                 foreach (var l in r.Lines) details.Add(name + ": " + l);
         }
         SummaryList.ItemsSource = rows;
+        ShowTotals(results);
         DetailList.ItemsSource = details.Count > 0 ? details : [Loc.T("preview.nothing")];
+    }
+
+    /// <summary>Total amount, what each drive needs against what is free, and a warning for very big syncs.</summary>
+    void ShowTotals(List<ItemResult> results)
+    {
+        var copies = results.Sum(r => r.Copies);
+        var bytes = results.Sum(r => r.Bytes);
+        if (copies == 0 && bytes == 0) return;
+        TotalText.Text = Loc.T("preview.total", copies, PathUtil.FormatBytes(bytes));
+        var need = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in results)
+            foreach (var (drive, b) in r.BytesByDrive)
+                need[drive] = need.GetValueOrDefault(drive) + b;
+        var free = _svc.FreeSpaces(_svc.Instances.Where(i => _draft.SelectedInstances.Contains(i.Id)));
+        var lines = new List<ChipVm>();
+        foreach (var (drive, b) in need.OrderBy(kv => kv.Key))
+        {
+            if (b <= 0) continue;
+            var f = free.TryGetValue(drive, out var x) ? x : long.MaxValue;
+            var low = f != long.MaxValue && b + SyncContext.SpaceReserve > f;
+            var freeText = f == long.MaxValue ? "?" : PathUtil.FormatBytes(f);
+            lines.Add(Chip(Loc.T(low ? "preview.driveLow" : "preview.drive", drive, PathUtil.FormatBytes(b), freeText), low ? "Danger" : "Sub"));
+        }
+        DriveList.ItemsSource = lines;
+        if (bytes > 1L << 30)
+        {
+            BigText.Text = Loc.T("preview.big");
+            BigText.Visibility = Visibility.Visible;
+        }
+        TotalPanel.Visibility = Visibility.Visible;
     }
 
     static ChipVm Chip(string text, string color) => new()

@@ -55,8 +55,16 @@ public sealed class Trash
 
     void Save() => PathUtil.AtomicWriteText(AppPaths.TrashIndex, JsonSerializer.Serialize(_entries, Json));
 
+    public TrashEntry? Find(string id)
+    {
+        lock (_lock) return _entries.FirstOrDefault(e => e.Id == id);
+    }
+
     /// <summary>Moves a file or folder into the trash.</summary>
-    public TrashEntry Put(string path, Instance inst, string itemId, string relPath, string reason)
+    public TrashEntry Put(string path, Instance inst, string itemId, string relPath, string reason) =>
+        Put(path, inst.Name, inst.Launcher, itemId, relPath, reason);
+
+    public TrashEntry Put(string path, string instanceName, string launcher, string itemId, string relPath, string reason)
     {
         var isDir = Directory.Exists(path);
         var id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Guid.NewGuid().ToString("N")[..6];
@@ -66,7 +74,7 @@ public sealed class Trash
 
         var e = new TrashEntry
         {
-            Id = id, DeletedAt = DateTime.Now, InstanceName = inst.Name, Launcher = inst.Launcher, ItemId = itemId,
+            Id = id, DeletedAt = DateTime.Now, InstanceName = instanceName, Launcher = launcher, ItemId = itemId,
             RelPath = relPath, OriginalPath = path, TrashPath = target, Reason = reason, IsDirectory = isDir, Size = size,
         };
         lock (_lock)

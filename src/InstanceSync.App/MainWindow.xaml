@@ -13,7 +13,8 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="170" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="270" MinHeight="120" />
         </Grid.RowDefinitions>
 
         <!-- ============================== header -->
@@ -142,7 +143,7 @@
                 </Border>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel>
-                        <ItemsControl ItemsSource="{Binding Items}">
+                        <ItemsControl x:Name="ItemsList" ItemsSource="{Binding Items}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Border x:Name="row" Style="{StaticResource RowBorder}" Padding="14,7,10,7">
@@ -173,6 +174,30 @@
                                                                 <DataTemplate>
                                                                     <CheckBox IsChecked="{Binding Enabled}" Margin="0,4,16,0">
                                                                         <TextBlock Text="{Binding Name}" FontSize="12" />
+                                                                    </CheckBox>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border Margin="23,8,0,1" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0" Padding="10,0,0,0"
+                                                        Visibility="{Binding ShowWorlds, Converter={StaticResource BoolToVis}}">
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding [worlds.header], Source={x:Static core:Loc.I}}" Foreground="{StaticResource Faint}" FontSize="11.5" Margin="0,0,0,2" />
+                                                        <CheckBox IsChecked="{Binding AllWorlds}" Margin="0,4,0,0">
+                                                            <TextBlock Text="{Binding [worlds.all], Source={x:Static core:Loc.I}}" FontSize="12" />
+                                                        </CheckBox>
+                                                        <Border Style="{StaticResource HLine}" Margin="0,6,0,2" />
+                                                        <TextBlock Text="{Binding WorldsHint}" Foreground="{StaticResource Faint}" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                                                   Visibility="{Binding WorldsHint, Converter={StaticResource NotEmptyToVis}}" />
+                                                        <ItemsControl ItemsSource="{Binding Worlds}" IsEnabled="{Binding WorldsEditable}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <CheckBox IsChecked="{Binding Selected}" Margin="0,4,0,0">
+                                                                        <StackPanel Orientation="Horizontal">
+                                                                            <TextBlock Text="{Binding Name}" FontSize="12" />
+                                                                            <TextBlock Text="{Binding Info}" Foreground="{StaticResource Faint}" FontSize="11.5" Margin="8,0,0,0" />
+                                                                        </StackPanel>
                                                                     </CheckBox>
                                                                 </DataTemplate>
                                                             </ItemsControl.ItemTemplate>
@@ -235,16 +260,137 @@
             </DockPanel>
         </Border>
 
-        <!-- ============================== log -->
-        <Border Grid.Row="4" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
-            <DockPanel>
-                <Border DockPanel.Dock="Top" Background="{StaticResource Bar}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="14,4,8,4">
+        <!-- ============================== protocol (drag the line to make it bigger) -->
+        <GridSplitter Grid.Row="4" Height="5" HorizontalAlignment="Stretch" Background="{StaticResource Bg}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
+                      ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Cursor="SizeNS" Focusable="False" />
+        <DockPanel Grid.Row="5">
+            <Border DockPanel.Dock="Top" Background="{StaticResource Bar}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="14,0,8,0">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding StoreInfo}" Foreground="{StaticResource Faint}" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <Button Style="{StaticResource GhostBtn}" Padding="6,0" Content="{Binding [proto.undoAll], Source={x:Static core:Loc.I}}" Click="UndoAll_Click"
+                                IsEnabled="{Binding CanUndoAll}" />
+                        <Button Style="{StaticResource GhostBtn}" Padding="6,0" Content="{Binding [proto.openFolder], Source={x:Static core:Loc.I}}" Click="OpenJournal_Click" />
+                        <Button Style="{StaticResource GhostBtn}" Padding="6,0" Content="{Binding [log.openFile], Source={x:Static core:Loc.I}}" Click="OpenLog_Click" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{Binding [proto.header], Source={x:Static core:Loc.I}}" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <RadioButton Style="{StaticResource TabBtn}" GroupName="proto" IsChecked="{Binding ShowRuns}">
+                            <TextBlock Text="{Binding [proto.runs], Source={x:Static core:Loc.I}}" FontSize="12.5" />
+                        </RadioButton>
+                        <RadioButton Style="{StaticResource TabBtn}" GroupName="proto" IsChecked="{Binding ShowMessages}">
+                            <TextBlock Text="{Binding [proto.messages], Source={x:Static core:Loc.I}}" FontSize="12.5" />
+                        </RadioButton>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- live: what is being copied right now -->
+            <Border DockPanel.Dock="Top" Background="{StaticResource InfoSoft}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="14,7,12,8"
+                    Visibility="{Binding LiveVisible, Converter={StaticResource BoolToVis}}">
+                <StackPanel>
                     <DockPanel>
-                        <Button DockPanel.Dock="Right" Style="{StaticResource GhostBtn}" Padding="6,0" Content="{Binding [log.openFile], Source={x:Static core:Loc.I}}" Click="OpenLog_Click" />
-                        <TextBlock Text="{Binding [log.header], Source={x:Static core:Loc.I}}" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" />
+                        <Button DockPanel.Dock="Right" Style="{StaticResource DangerBtn}" Padding="10,1" Margin="10,0,0,0" Content="{Binding [proto.stop], Source={x:Static core:Loc.I}}"
+                                Click="Stop_Click" Visibility="{Binding LiveCanStop, Converter={StaticResource BoolToVis}}" />
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding LiveFree}" Foreground="{StaticResource Sub}" FontSize="12" VerticalAlignment="Center" />
+                        <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                            <Run Text="{Binding LiveTitle, Mode=OneWay}" FontWeight="SemiBold" />
+                            <Run Text="   " />
+                            <Run Text="{Binding LiveStats, Mode=OneWay}" Foreground="{StaticResource Sub}" />
+                        </TextBlock>
                     </DockPanel>
-                </Border>
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14,4,8,6">
+                    <ProgressBar Style="{StaticResource FlatProgress}" Margin="0,6,0,4" Maximum="100" Value="{Binding LivePercent, Mode=OneWay}" />
+                    <TextBlock Text="{Binding LiveCurrent}" Foreground="{StaticResource Faint}" FontSize="11.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding LiveCurrent}" />
+                </StackPanel>
+            </Border>
+
+            <Grid>
+                <!-- runs -->
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Visibility="{Binding ShowRuns, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding [proto.noRuns], Source={x:Static core:Loc.I}}" Foreground="{StaticResource Sub}" TextWrapping="Wrap" FontSize="12.5"
+                                   Margin="14,10" Visibility="{Binding NoRuns, Converter={StaticResource BoolToVis}}" />
+                        <ItemsControl ItemsSource="{Binding Runs}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
+                                        <StackPanel>
+                                            <Border x:Name="head" Background="Transparent" Padding="14,5,8,5" Cursor="Hand" MouseLeftButtonUp="RunHeader_Click" Tag="{Binding}">
+                                                <DockPanel>
+                                                    <Button DockPanel.Dock="Right" Style="{StaticResource GhostBtn}" Padding="6,0" Margin="8,0,0,0" Content="{Binding [proto.undo], Source={x:Static core:Loc.I}}"
+                                                            Click="RunUndo_Click" Tag="{Binding}" Visibility="{Binding CanUndo, Converter={StaticResource BoolToVis}}" />
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding DurationText}" Foreground="{StaticResource Faint}" FontSize="12" Width="70" TextAlignment="Right" VerticalAlignment="Center" />
+                                                    <TextBlock DockPanel.Dock="Left" Text="{Binding Chevron}" Foreground="{StaticResource Sub}" Width="16" VerticalAlignment="Center" />
+                                                    <TextBlock DockPanel.Dock="Left" Text="{Binding TimeText}" FontSize="12.5" Width="112" VerticalAlignment="Center" />
+                                                    <TextBlock DockPanel.Dock="Left" Text="{Binding StatusText}" Foreground="{Binding StatusBrush}" FontSize="12" Width="118" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock DockPanel.Dock="Left" Text="{Binding TriggerText}" Foreground="{StaticResource Sub}" FontSize="12" Width="150" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding SummaryText}" FontSize="12.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding SummaryText}" />
+                                                </DockPanel>
+                                            </Border>
+                                            <Border Margin="30,0,8,8" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0" Padding="10,2,0,0"
+                                                    Visibility="{Binding IsExpanded, Converter={StaticResource BoolToVis}}">
+                                                <StackPanel>
+                                                    <ItemsControl ItemsSource="{Binding Details}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <TextBlock Text="{Binding}" Foreground="{StaticResource Sub}" FontSize="12" TextWrapping="Wrap" Margin="0,1" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    <StackPanel Visibility="{Binding HasNotes, Converter={StaticResource BoolToVis}}" Margin="0,4,0,0">
+                                                        <TextBlock Text="{Binding [info.notes], Source={x:Static core:Loc.I}}" Foreground="{StaticResource Faint}" FontSize="11.5" />
+                                                        <ItemsControl ItemsSource="{Binding Notes}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <TextBlock Text="{Binding}" Foreground="{StaticResource Warn}" FontSize="12" TextWrapping="Wrap" Margin="0,1" />
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </StackPanel>
+                                                    <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,1" Margin="0,6,0,0">
+                                                        <ListBox Style="{StaticResource PlainList}" ItemsSource="{Binding Ops}" MaxHeight="260">
+                                                            <ListBox.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <Grid Margin="0,1" ToolTip="{Binding Path}">
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="62" />
+                                                                            <ColumnDefinition Width="150" />
+                                                                            <ColumnDefinition Width="*" />
+                                                                            <ColumnDefinition Width="Auto" />
+                                                                            <ColumnDefinition Width="74" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <TextBlock Text="{Binding Time}" Foreground="{StaticResource Faint}" FontSize="11.5" />
+                                                                        <TextBlock Grid.Column="1" Text="{Binding Kind}" Foreground="{Binding Brush}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                                        <TextBlock Grid.Column="2" Text="{Binding Rel}" FontSize="12" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
+                                                                        <TextBlock Grid.Column="3" Text="{Binding Where}" Foreground="{StaticResource Sub}" FontSize="12" MaxWidth="320" TextTrimming="CharacterEllipsis" />
+                                                                        <TextBlock Grid.Column="4" Text="{Binding SizeText}" Foreground="{StaticResource Faint}" FontSize="11.5" TextAlignment="Right" />
+                                                                    </Grid>
+                                                                </DataTemplate>
+                                                            </ListBox.ItemTemplate>
+                                                        </ListBox>
+                                                    </Border>
+                                                    <DockPanel Margin="0,5,0,0">
+                                                        <Button DockPanel.Dock="Right" Style="{StaticResource GhostBtn}" Padding="6,0" Content="{Binding [proto.export], Source={x:Static core:Loc.I}}"
+                                                                Click="ExportRun_Click" Tag="{Binding}" />
+                                                        <TextBlock Text="{Binding MoreText}" Foreground="{StaticResource Faint}" FontSize="11.5" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                    </DockPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <Trigger SourceName="head" Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="head" Property="Background" Value="{StaticResource CardHover}" />
+                                        </Trigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- messages -->
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14,4,8,6" Visibility="{Binding ShowMessages, Converter={StaticResource BoolToVis}}">
                     <ItemsControl ItemsSource="{Binding Log}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -257,7 +403,7 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </ScrollViewer>
-            </DockPanel>
-        </Border>
+            </Grid>
+        </DockPanel>
     </Grid>
 </Window>

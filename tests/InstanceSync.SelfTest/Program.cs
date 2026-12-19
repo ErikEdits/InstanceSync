@@ -79,7 +79,7 @@ if (args.Length > 1 && args[0] == "--make-demo")
     W(Path.Combine(mr, "OPSUCHT (4)", "schematics", "Basis.litematic"), "new base v2", 20);
 
     var sel = new[] { mc, Path.Combine(mr, "OPSUCHT (4)"), Path.Combine(mr, "OPSUCHT (6)"), Path.Combine(mr, "OPSUCHT (10)") };
-    var cfg0 = new AppConfig { SelectedInstances = sel.Select(PathUtil.Key).ToList(), EnabledItems = ["schematics", "servers", "options", "worlds"] };
+    var cfg0 = new AppConfig { SelectedInstances = sel.Select(PathUtil.Key).ToList(), EnabledItems = ["schematics", "servers", "options", "worlds"], Worlds = ["world 30-0", "world 300-1"] };
     if (args.Contains("--en")) cfg0.Language = "en";
     Directory.CreateDirectory(home);
     cfg0.Save();
@@ -459,7 +459,7 @@ Console.WriteLine("\n[5] Worlds");
     Write(W(1, "World2", "level.dat"), "lvl2", t0);
     Write(W(1, "World2", @"region\r.0.0.mca"), "region2", t0);
     Write(W(1, "NotAWorld", "readme.txt"), "x", t0);
-    var svc = NewService(d, dirs, ["worlds"]);
+    var svc = NewService(d, dirs, ["worlds"], c => c.SyncAllWorlds = true);
     svc.RunNow();
     Check(Enumerable.Range(0, 3).All(i => File.Exists(W(i, "World1", @"region\r.0.0.mca")) && File.Exists(W(i, "World2", "level.dat"))), "worlds spread to all instances");
     Check(!Directory.Exists(W(0, "NotAWorld")), "folders without level.dat are ignored");
@@ -535,6 +535,196 @@ Console.WriteLine("\n[7] Two instances sharing one folder (junction)");
         Directory.Delete(Path.Combine(dirs[2], "schematics")); // removes only the junction
     }
     else Console.WriteLine("         (mklink not available, skipped)");
+}
+
+// Everything below the folder (content + modification time), to compare "before" and "after".
+Dictionary<string, string> Snapshot(string dir)
+{
+    var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    if (!Directory.Exists(dir)) return map;
+    foreach (var f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+        map[Path.GetRelativePath(dir, f)] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(f)))[..12] + "@" + File.GetLastWriteTimeUtc(f).Ticks;
+    foreach (var d2 in Directory.EnumerateDirectories(dir, "*", SearchOption.AllDirectories))
+        map[Path.GetRelativePath(dir, d2) + "\\"] = "dir";
+    return map;
+}
+bool SameSnapshot(Dictionary<string, string> a, Dictionary<string, string> b, string label)
+{
+    var diff = a.Keys.Union(b.Keys).Where(k => a.GetValueOrDefault(k) != b.GetValueOrDefault(k)).ToList();
+    foreach (var k in diff.Take(8)) Console.WriteLine($"         {label}: {k}  before={a.GetValueOrDefault(k) ?? "-"}  after={b.GetValueOrDefault(k) ?? "-"}");
+    return diff.Count == 0;
+}
+
+// =================================================================================================== 9 journal + undo (folders)
+Console.WriteLine("\n[9] Journal and undo (folders)");
+{
+    var (_, d) = NewEnv("undo");
+    var dirs = Modrinth(d, "A", "B", "C");
+    string S(int i, string rel) => Path.Combine(dirs[i], "schematics", rel);
+    Write(S(0, "a.nbt"), "A-a", t0.AddMinutes(10));
+    Write(S(0, @"sub\x.nbt"), "x1", t0);
+    Write(S(0, "keep.nbt"), "keep", t0);
+    Write(S(1, "a.nbt"), "B-a", t0);
+    Write(S(1, "keep.nbt"), "keep", t0.AddMinutes(5));
+    Write(Path.Combine(dirs[2], "options.txt"), "version:1\n", t0); // C has no schematics folder at all
+    var before = Enumerable.Range(0, 3).Select(i => Snapshot(dirs[i])).ToList();
+    var keepCreated = File.GetCreationTimeUtc(S(0, "keep.nbt"));
+    var svc = NewService(d, dirs, ["schematics"]);
+
+    Thread.Sleep(30);
+    svc.RunNow();
+    var run1 = svc.Journal.Runs.Single();
+    Console.WriteLine($"         run 1: {run1.Copies} copied, {run1.Replaced} replaced, {run1.Touched} touched, status {run1.Status}, trigger {run1.Trigger}");
+    Check(run1.Copies == 4 && run1.Replaced == 1 && run1.Touched == 1 && run1.Status == "done", "run 1 recorded: 4 copies, 1 replaced, 1 time stamp aligned");
+    Check(File.GetLastWriteTimeUtc(S(0, "keep.nbt")) == t0.AddMinutes(5) && File.GetCreationTimeUtc(S(0, "keep.nbt")) == keepCreated,
+        "same content is not copied again, only the time stamp is aligned");
+    Check(svc.Journal.ReadOps(run1).Count == run1.Ops && run1.PerInstance.ContainsKey("C") && run1.Biggest.Count > 0, "ops file, per-instance numbers and biggest files are there");
+
+    Write(S(0, @"sub\x.nbt"), "x2 (newer)", t0.AddMinutes(20)); // the user changes x in A
+    File.Delete(S(0, "keep.nbt"));                              // and deletes keep in A
+    Thread.Sleep(30);
+    svc.RunNow();
+    var run2 = svc.Journal.Runs.First();
+    Check(run2 != run1 && run2.Updates == 2 && run2.Deleted == 2 && run2.BackupBytes > 0, "run 2: 2 updates (old versions kept), 2 deletions");
+    Check(svc.Trash.Entries.Count(e => e.RelPath.EndsWith("keep.nbt")) == 1, "a deleted file is only once in the trash");
+    Write(S(2, @"sub\x.nbt"), "edited by the user after the sync", t0.AddMinutes(30));
+
+    var res = svc.Undo(svc.Journal.Runs);
+    Console.WriteLine("         " + res.Summary());
+    var after = Enumerable.Range(0, 3).Select(i => Snapshot(dirs[i])).ToList();
+    // A keeps the user's own changes (x2, keep deleted); B and C are exactly as before
+    Check(ReadOrNull(S(0, @"sub\x.nbt")) == "x2 (newer)" && !File.Exists(S(0, "keep.nbt")) && ReadOrNull(S(0, "a.nbt")) == "A-a",
+        "A: the user's own changes stay");
+    Check(SameSnapshot(before[1], after[1], "B"), "B is exactly as before (replaced and deleted files back, copies gone)");
+    Check(SameSnapshot(before[2], after[2], "C"), "C is exactly as before (even the created folders are gone)");
+    Check(res.KeptChanged == 1 && svc.Trash.Entries.Any(e => e.Reason == "undo" && File.ReadAllText(e.TrashPath) == "edited by the user after the sync"),
+        "a copy the user changed afterwards is not deleted but kept in the trash");
+    Check(svc.Journal.Runs.All(r => r.Status == "undone"), "both runs marked as undone");
+    Check(svc.Config.Paused, "the sync is paused after undoing");
+    Check(!Directory.Exists(Path.Combine(AppPaths.JournalDir, run2.Id, "store")), "kept old versions went back (store folder removed)");
+
+    // Resuming with the same setup copies again, but never deletes anything that came back.
+    svc.SetPaused(false);
+    var trashBefore = svc.Trash.Entries.Count(e => e.Reason == "deleted");
+    svc.RunNow();
+    Check(ReadOrNull(S(1, "keep.nbt")) == "keep" && ReadOrNull(S(1, "a.nbt")) != null && svc.Trash.Entries.Count(e => e.Reason == "deleted") == trashBefore,
+        "after resuming nothing that came back is deleted");
+}
+
+// =================================================================================================== 10 pause stops a running sync
+Console.WriteLine("\n[10] Pause stops a running sync at once");
+{
+    var (_, d) = NewEnv("stop");
+    var dirs = Modrinth(d, "A", "B");
+    var payload = new string('p', 16 * 1024);
+    for (int i = 0; i < 2500; i++) Write(Path.Combine(dirs[0], "resourcepacks", $"pack{i:0000}.zip"), payload + i, t0);
+    var svc = NewService(d, dirs, ["resourcepacks"]);
+    var task = Task.Run(() => svc.RunNow());
+    var sw = Stopwatch.StartNew();
+    while (sw.Elapsed < TimeSpan.FromSeconds(20) && (svc.Progress?.Done ?? 0) < 50) Thread.Sleep(5);
+    var live = svc.Progress;
+    Check(live != null && live.Total == 2500 && live.BytesTotal > 0 && live.Current != null, $"live progress: {live?.Done}/{live?.Total} files, current file known");
+    svc.SetPaused(true);
+    var stopWatch = Stopwatch.StartNew();
+    task.Wait();
+    var copied = Directory.GetFiles(Path.Combine(dirs[1], "resourcepacks")).Length;
+    Console.WriteLine($"         stopped after {copied} files in {stopWatch.ElapsedMilliseconds} ms");
+    Check(copied < 2500 && stopWatch.ElapsedMilliseconds < 3000, "the run stops right away, not after all 2500 files");
+    Check(svc.Journal.Runs.First().Status == "stopped", "the run is marked as stopped");
+    Check(!Directory.EnumerateFiles(Path.Combine(dirs[1], "resourcepacks"), "*.isync-tmp").Any(), "no half-copied temp file left");
+    svc.SetPaused(false);
+    svc.RunNow();
+    Check(Directory.GetFiles(Path.Combine(dirs[1], "resourcepacks")).Length == 2500 && svc.Trash.Entries.Count == 0, "resuming copies the rest, nothing twice, nothing in the trash");
+    Check(svc.RunNow().All(x => !x.HasChanges), "then everything is the same");
+}
+
+// =================================================================================================== 11 free space
+Console.WriteLine("\n[11] Not enough free space");
+{
+    var (_, d) = NewEnv("space");
+    var dirs = Modrinth(d, "A", "B");
+    Write(Path.Combine(dirs[0], "shaderpacks", "big.zip"), new string('s', 4000), t0);
+    var svc = NewService(d, dirs, ["shaderpacks"]);
+    var logs = new List<LogEntry>();
+    svc.Logged += logs.Add;
+    svc.FreeSpaceOverride = _ => SyncContext.SpaceReserve + 1000; // 1000 bytes above the reserve, the file has 4000
+    var preview = svc.Preview(svc.Config);
+    Check(preview.Any(r => r.NoSpace != null) && preview.Sum(r => r.BytesByDrive.Values.Sum()) == 4000, "the preview shows the space problem and the bytes per drive");
+    var r1 = svc.RunNow();
+    Check(!File.Exists(Path.Combine(dirs[1], "shaderpacks", "big.zip")) && r1.Any(r => r.NoSpace != null), "nothing is copied when the drive would get too full");
+    Check(svc.SpaceProblems.Count == 1 && logs.Count(e => e.Level == LogLevel.Error) == 1, "one clear error message and a banner text");
+    svc.FreeSpaceOverride = null;
+    svc.RunNow();
+    Check(File.Exists(Path.Combine(dirs[1], "shaderpacks", "big.zip")) && svc.SpaceProblems.Count == 0, "with enough space it is copied and the message goes away");
+}
+
+// =================================================================================================== 12 pick single worlds
+Console.WriteLine("\n[12] Picking single worlds");
+{
+    var (_, d) = NewEnv("pickworlds");
+    var dirs = Modrinth(d, "A", "B");
+    string W(int i, string world, string rel) => Path.Combine(dirs[i], "saves", world, rel);
+    foreach (var w in new[] { "Survival", "Creative", "Test World" })
+    {
+        Write(W(0, w, "level.dat"), "lvl " + w, t0);
+        Write(W(0, w, @"region\r.0.0.mca"), "region " + w, t0);
+    }
+    var worldList = ItemSync.ListWorlds(LauncherScanner.Scan(d).Where(i => dirs.Select(PathUtil.Key).Contains(i.Id)));
+    Check(worldList.Count == 3 && worldList.All(w => w.Size > 0 && w.Instances.Count == 1), "the world picker lists all 3 worlds with size and instances");
+    var svc = NewService(d, dirs, ["worlds"], c => c.Worlds = ["survival"]);
+    svc.RunNow();
+    Check(Directory.Exists(W(1, "Survival", "")) && !Directory.Exists(W(1, "Creative", "")) && !Directory.Exists(W(1, "Test World", "")), "only the ticked world is copied");
+    var cfg = svc.Config; cfg.Worlds = ["survival", "creative"]; svc.ApplyConfig(cfg);
+    svc.RunNow();
+    Check(Directory.Exists(W(1, "Creative", "")), "ticking a second world copies it too");
+    cfg = svc.Config; cfg.Worlds = ["creative"]; svc.ApplyConfig(cfg);
+    Directory.Delete(W(0, "Survival", ""), true);
+    svc.RunNow();
+    Check(Directory.Exists(W(1, "Survival", "")), "an unticked world is never deleted elsewhere");
+    Write(W(0, "Test World", "session.lock"), "☃", t0);
+    using (var lockStream = new FileStream(W(0, "Test World", "session.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+    {
+        lockStream.Lock(0, long.MaxValue);
+        Write(W(0, "Creative", @"region\r.1.0.mca"), "more", t0.AddMinutes(3));
+        svc.RunNow();
+        Check(File.Exists(W(1, "Creative", @"region\r.1.0.mca")), "an open world that is not ticked does not block the others");
+        lockStream.Unlock(0, long.MaxValue);
+    }
+    cfg = svc.Config; cfg.SyncAllWorlds = true; svc.ApplyConfig(cfg);
+    svc.RunNow();
+    Check(Directory.Exists(W(1, "Test World", "")), "\"all worlds\" takes every world");
+}
+
+// =================================================================================================== 13 undo of server list, options and worlds
+Console.WriteLine("\n[13] Undo of server list, settings and worlds");
+{
+    var (_, d) = NewEnv("undo2");
+    var dirs = Modrinth(d, "A", "B");
+    NbtCompound Srv(string name, string ip) { var c = new NbtCompound(); c["ip"] = NbtValue.Str(ip); c["name"] = NbtValue.Str(name); return c; }
+    void Servers(int i, DateTime mtime, params NbtCompound[] s)
+    {
+        var l = new NbtList(NbtType.Compound); l.Items.AddRange(s);
+        var r = new NbtCompound(); r["servers"] = l;
+        File.WriteAllBytes(Path.Combine(dirs[i], "servers.dat"), NbtIO.Write(r));
+        File.SetLastWriteTimeUtc(Path.Combine(dirs[i], "servers.dat"), mtime);
+    }
+    Servers(0, t0.AddMinutes(5), Srv("OPSUCHT", "opsucht.net"));
+    Servers(1, t0, Srv("Hypixel", "mc.hypixel.net"));
+    Write(Path.Combine(dirs[0], "options.txt"), "version:1\nfov:0.7\n", t0.AddMinutes(5));
+    Write(Path.Combine(dirs[1], "options.txt"), "version:1\nfov:0.1\n", t0);
+    Write(Path.Combine(dirs[0], "saves", "W", "level.dat"), "lvl A", t0.AddMinutes(5));
+    Write(Path.Combine(dirs[1], "saves", "W", "level.dat"), "lvl B", t0);
+    Write(Path.Combine(dirs[0], "saves", "Only A", "level.dat"), "lvl", t0);
+    var before = Enumerable.Range(0, 2).Select(i => Snapshot(dirs[i])).ToList();
+    var svc = NewService(d, dirs, ["servers", "options", "worlds"], c => c.SyncAllWorlds = true);
+    svc.RunNow();
+    Check(File.ReadAllText(Path.Combine(dirs[1], "options.txt")).Contains("fov:0.7") && Directory.Exists(Path.Combine(dirs[1], "saves", "Only A")),
+        "synced: settings, server lists, worlds");
+    var run = svc.Journal.Runs.Single();
+    Check(run.Written == 3 && run.Copies == 1 && run.Replaced == 1, "recorded: 3 written files, 1 world copied, 1 world replaced");
+    svc.Undo([run]);
+    var after = Enumerable.Range(0, 2).Select(i => Snapshot(dirs[i])).ToList();
+    Check(SameSnapshot(before[0], after[0], "A") && SameSnapshot(before[1], after[1], "B"), "servers.dat, options.txt and worlds are exactly as before");
 }
 
 // =================================================================================================== 8 small helpers

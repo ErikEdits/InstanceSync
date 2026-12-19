@@ -51,6 +51,20 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
             </Border>
+            <StackPanel x:Name="TotalPanel" Visibility="Collapsed" Margin="0,10,0,0">
+                <TextBlock x:Name="TotalText" FontWeight="SemiBold" />
+                <ItemsControl x:Name="DriveList" Margin="0,3,0,0">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal" Margin="0,1">
+                                <Rectangle Width="6" Height="6" Fill="{Binding Strong}" VerticalAlignment="Center" Margin="0,1,7,0" />
+                                <TextBlock Text="{Binding Text}" Foreground="{Binding Strong}" FontSize="12.5" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock x:Name="BigText" Foreground="{StaticResource Warn}" FontSize="12.5" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
+            </StackPanel>
         </StackPanel>
 
         <Border Grid.Row="2" Style="{StaticResource CardBorder}" Margin="16,12,16,0">

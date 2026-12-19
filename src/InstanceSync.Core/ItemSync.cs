@@ -8,6 +8,9 @@ public sealed record LogEntry(DateTime Time, LogLevel Level, string Text);
 
 public sealed class SyncContext
 {
+    /// <summary>This much space always stays free on a drive; a sync that would need more waits.</summary>
+    public const long SpaceReserve = 2L * 1024 * 1024 * 1024;
+
     public required SyncState State { get; init; }
     public required Trash Trash { get; init; }
     public bool DryRun { get; init; }
@@ -17,6 +20,16 @@ public sealed class SyncContext
     public Action<LogLevel, string>? Log { get; init; }
     /// <summary>True the first time a notice key is seen (the service uses it to avoid repeating the same message).</summary>
     public Func<string, bool> FirstNotice { get; init; } = _ => true;
+    /// <summary>Records every change so the run can be taken back. Null in the preview.</summary>
+    public RunWriter? Journal { get; init; }
+    public RunProgress? Progress { get; init; }
+    /// <summary>Set by "pause": the run stops after the file it is working on.</summary>
+    public CancellationToken Cancel { get; init; }
+    /// <summary>Free bytes on the drive of a path (tests replace it).</summary>
+    public Func<string, long> FreeSpace { get; init; } = PathUtil.FreeSpace;
+    /// <summary>Set when a drive ran full: nothing more is written in this run.</summary>
+    public bool Halted { get; set; }
+    public bool Stopping => Halted || Cancel.IsCancellationRequested;
 }
 
 /// <summary>What one sync (or preview) of one item did.</summary>
@@ -27,21 +40,29 @@ public sealed class ItemResult
     public int Copies { get; set; }
     public int Deletes { get; set; }
     public int Replaced { get; set; }
+    /// <summary>Same content already there: only the time stamp was aligned, nothing copied.</summary>
+    public int Touched { get; set; }
     public int Failed { get; set; }
     public int Waiting { get; set; }
     public long Bytes { get; set; }
+    /// <summary>Stopped by "pause" before everything was done.</summary>
+    public bool Stopped { get; set; }
+    /// <summary>Set when a drive has too little free space for this item (nothing was copied then).</summary>
+    public string? NoSpace { get; set; }
+    /// <summary>Bytes that would be written per drive ("C:").</summary>
+    public Dictionary<string, long> BytesByDrive { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<HeldDeletion> Held { get; } = [];
     public List<string> Lines { get; } = [];
     /// <summary>Instance id → files that a running game keeps open; retried when that game is closed.</summary>
     public Dictionary<string, (Instance Instance, int Count)> InUse { get; } = new(StringComparer.Ordinal);
-    public bool HasChanges => Copies + Deletes + Replaced > 0;
+    public bool HasChanges => Copies + Deletes + Replaced + Touched > 0;
 
-    public readonly record struct Mark(int Copies, int Deletes, int Replaced, long Bytes, int Lines);
-    public Mark Snapshot() => new(Copies, Deletes, Replaced, Bytes, Lines.Count);
+    public readonly record struct Mark(int Copies, int Deletes, int Replaced, int Touched, long Bytes, int Lines);
+    public Mark Snapshot() => new(Copies, Deletes, Replaced, Touched, Bytes, Lines.Count);
     /// <summary>Takes back the counts and lines of an operation that did not happen after all.</summary>
     public void Rollback(Mark m)
     {
-        Copies = m.Copies; Deletes = m.Deletes; Replaced = m.Replaced; Bytes = m.Bytes;
+        Copies = m.Copies; Deletes = m.Deletes; Replaced = m.Replaced; Touched = m.Touched; Bytes = m.Bytes;
         if (Lines.Count > m.Lines) Lines.RemoveRange(m.Lines, Lines.Count - m.Lines);
     }
 
@@ -50,7 +71,16 @@ public sealed class ItemResult
         if (Lines.Count < 400) Lines.Add(s);
         else if (Lines.Count == 400) Lines.Add("…");
     }
+
+    internal void Need(string targetDir, long bytes)
+    {
+        var drive = PathUtil.DriveOf(targetDir);
+        BytesByDrive[drive] = BytesByDrive.GetValueOrDefault(drive) + bytes;
+    }
 }
+
+/// <summary>A single-player world found in one or more instances.</summary>
+public sealed record WorldInfo(string Key, string Name, IReadOnlyList<string> Instances, long Size, DateTime LastPlayed);
 
 /// <summary>The four kinds of sync: plain folders, the server list, options.txt and single-player worlds.</summary>
 public static class ItemSync
@@ -61,7 +91,11 @@ public static class ItemSync
         switch (item.Kind)
         {
             case ItemKind.Folder:
-                foreach (var p in item.Paths) list.Add(RunFolder(ctx, item, p, instances));
+                foreach (var p in item.Paths)
+                {
+                    if (ctx.Stopping) break;
+                    list.Add(RunFolder(ctx, item, p, instances));
+                }
                 break;
             case ItemKind.Servers:
                 list.Add(RunServers(ctx, item, instances));
@@ -70,18 +104,49 @@ public static class ItemSync
                 list.Add(RunOptions(ctx, item, instances, cfg.OptionCategories));
                 break;
             case ItemKind.Worlds:
-                list.Add(RunWorlds(ctx, item, instances));
+                list.Add(RunWorlds(ctx, item, instances, cfg));
                 break;
         }
         foreach (var r in list)
             foreach (var (inst, n) in r.InUse.Values)
-                if (ctx.FirstNotice("wait|" + inst.Id + "|" + r.StateKey))
-                    ctx.Log?.Invoke(LogLevel.Info, Loc.T("log.waitInUse", ItemName(item), n, inst.Name));
+            {
+                var text = Loc.T("log.waitInUse", ItemName(item), n, inst.Name);
+                ctx.Journal?.Note(text, error: false);
+                if (ctx.FirstNotice("wait|" + inst.Id + "|" + r.StateKey)) ctx.Log?.Invoke(LogLevel.Info, text);
+            }
         return list;
     }
 
     public static string ItemName(SyncItemDef item) =>
         item.Custom ? Loc.T("item.custom", item.Paths[0]) : Loc.T("item." + item.Id);
+
+    public static string ItemName(string itemId) =>
+        itemId.StartsWith("custom:", StringComparison.Ordinal) ? Loc.T("item.custom", itemId[7..]) : Loc.T("item." + itemId);
+
+    static JournalOp NewOp(SyncItemDef item, string stateKey, string key, Instance inst, string path, string rel) => new()
+    {
+        Item = item.Id, StateKey = stateKey, Key = key, Instance = inst.Name, Path = path, Rel = rel,
+    };
+
+    /// <summary>
+    /// Checks that every drive keeps <see cref="SyncContext.SpaceReserve"/> free after this item.
+    /// If not, the item is not synced at all (and nothing is committed), so it is tried again later.
+    /// </summary>
+    static bool CheckSpace(SyncContext ctx, ItemResult result)
+    {
+        foreach (var (drive, bytes) in result.BytesByDrive)
+        {
+            var free = ctx.FreeSpace(drive + "\\");
+            if (free == long.MaxValue || free - bytes >= SyncContext.SpaceReserve) continue;
+            result.NoSpace = Loc.T("log.noSpace", ItemName(result.Item), drive, PathUtil.FormatBytes(bytes),
+                PathUtil.FormatBytes(Math.Max(0, free)), PathUtil.FormatBytes(SyncContext.SpaceReserve));
+            if (ctx.DryRun) return true; // the preview still shows what would happen
+            ctx.Journal?.Note(result.NoSpace, error: true);
+            if (ctx.FirstNotice("space|" + result.StateKey + "|" + drive)) ctx.Log?.Invoke(LogLevel.Error, result.NoSpace);
+            return false;
+        }
+        return true;
+    }
 
     // ============================================================================================ folders
 
@@ -133,6 +198,7 @@ public static class ItemSync
 
         foreach (var inst in instances)
         {
+            if (ctx.Stopping) { result.Stopped = true; return result; }
             if (!Directory.Exists(inst.GameDir)) continue;
             var root = Path.Combine(inst.GameDir, relRoot);
             if (!physical.Add(PathUtil.PhysicalKey(root))) continue; // shares this folder with another instance already
@@ -155,19 +221,40 @@ public static class ItemSync
         }
         if (replicas.Count < 2) return result;
 
+        // (instance, key) → same content as the winning version; remembered so it is not hashed twice
+        var same = new Dictionary<(string, string), bool>();
         var res = Reconciler.Decide(stateKey, st, replicas, new ReconcileOptions
         {
-            SameContent = (a, b, k) => SameFile(Path.Combine(roots[a.Id], scans[a.Id][k].Rel), Path.Combine(roots[b.Id], scans[b.Id][k].Rel)),
+            SameContent = (a, b, k) =>
+            {
+                var v = SameFile(Path.Combine(roots[a.Id], scans[a.Id][k].Rel), Path.Combine(roots[b.Id], scans[b.Id][k].Rel));
+                same[(a.Id, k)] = v;
+                return v;
+            },
             AllowMassDelete = r => ctx.AllowMassDelete(stateKey, r.Id),
         });
         result.Held.AddRange(res.Held);
 
+        int opsTotal = 0;
+        long bytesTotal = 0;
+        foreach (var d in res.Decisions)
+            foreach (var op in d.Ops)
+            {
+                opsTotal++;
+                if (op.Type != OpType.Write || d.Source == null || !scans[d.Source.Id].TryGetValue(d.Key, out var se)) continue;
+                bytesTotal += se.Size;
+                result.Need(roots[op.Target.Id], se.Size);
+            }
+        if (!CheckSpace(ctx, result)) return result;
+        ctx.Progress?.BeginItem(ItemName(item), opsTotal, bytesTotal);
+
         foreach (var d in res.Decisions)
         {
             if (d.Ops.Count == 0) continue;
-            var trashedValues = new HashSet<string>();
+            var trashed = new Dictionary<string, string>(); // value → trash entry of the first deleted copy
             foreach (var op in d.Ops)
             {
+                if (ctx.Stopping) { result.Stopped = true; break; }
                 var t = op.Target;
                 var troot = roots[t.Id];
                 scans[t.Id].TryGetValue(d.Key, out var tEntry);
@@ -175,43 +262,122 @@ public static class ItemSync
                 if (op.Type == OpType.Delete)
                 {
                     var rel = tEntry!.Rel;
+                    var shown = Path.Combine(relRoot, rel);
+                    var path = Path.Combine(troot, rel);
                     result.Deletes++;
-                    result.Line(Loc.T("line.delete", Path.Combine(relRoot, rel), t.Instance.Name));
+                    result.Line(Loc.T("line.delete", shown, t.Instance.Name));
                     if (ctx.DryRun) continue;
+                    ctx.Progress?.Next(path);
                     try
                     {
-                        var path = Path.Combine(troot, rel);
-                        if (trashedValues.Add(tEntry.Value)) ctx.Trash.Put(path, t.Instance, item.Id, Path.Combine(relRoot, rel), "deleted");
-                        else { PathUtil.ClearReadOnly(path); File.Delete(path); }
+                        var jop = NewOp(item, stateKey, d.Key, t.Instance, path, shown);
+                        jop.Size = tEntry.Size;
+                        if (trashed.TryGetValue(tEntry.Value, out var firstId))
+                        {
+                            PathUtil.ClearReadOnly(path);
+                            File.Delete(path);
+                            jop.Type = JournalOpType.DeleteDup;
+                            jop.TrashId = firstId;
+                        }
+                        else
+                        {
+                            var e = ctx.Trash.Put(path, t.Instance, item.Id, shown, "deleted");
+                            trashed[tEntry.Value] = e.Id;
+                            jop.Type = JournalOpType.Delete;
+                            jop.TrashId = e.Id;
+                        }
                         PathUtil.RemoveEmptyParents(Path.GetDirectoryName(path)!, troot);
+                        ctx.Journal?.Add(jop, t.Id);
                         op.Ok = true;
                     }
                     catch (Exception ex) { Fail(ctx, result, mark, item, rel, t.Instance, ex); }
+                    ctx.Progress?.Finished(0);
+                    continue;
                 }
-                else
+
+                if (d.Source == null || !scans[d.Source.Id].TryGetValue(d.Key, out var sEntry)) { result.Failed++; continue; }
                 {
-                    if (d.Source == null || !scans[d.Source.Id].TryGetValue(d.Key, out var sEntry)) { result.Failed++; continue; }
                     var rel = tEntry?.Rel ?? sEntry.Rel;
+                    var shown = Path.Combine(relRoot, rel);
+                    var src = Path.Combine(roots[d.Source.Id], sEntry.Rel);
+                    var dst = Path.Combine(troot, rel);
+
+                    // The same content is already there, only the time stamp differs: nothing to copy.
+                    var identical = tEntry != null && !op.TrashOld && tEntry.Size == sEntry.Size &&
+                                    (same.TryGetValue((t.Id, d.Key), out var known) ? known : !ctx.DryRun && SameFile(dst, src));
+                    if (identical)
+                    {
+                        result.Touched++;
+                        result.Line(Loc.T("line.touch", shown, t.Instance.Name));
+                        if (ctx.DryRun) continue;
+                        ctx.Progress?.Next(dst);
+                        try
+                        {
+                            File.SetLastWriteTimeUtc(dst, sEntry.Mtime);
+                            var jop = NewOp(item, stateKey, d.Key, t.Instance, dst, shown);
+                            jop.Type = JournalOpType.Touch;
+                            jop.From = d.Source.Instance.Name;
+                            jop.Size = sEntry.Size;
+                            jop.Mtime = sEntry.Mtime.Ticks;
+                            jop.OldMtime = tEntry!.Mtime.Ticks;
+                            ctx.Journal?.Add(jop, t.Id);
+                            op.Ok = true;
+                        }
+                        catch (Exception ex) { Fail(ctx, result, mark, item, rel, t.Instance, ex); }
+                        ctx.Progress?.Finished(sEntry.Size);
+                        continue;
+                    }
+
                     if (op.TrashOld)
                     {
                         result.Replaced++;
-                        result.Line(Loc.T("line.replace", Path.Combine(relRoot, rel), t.Instance.Name, d.Source.Instance.Name));
+                        result.Line(Loc.T("line.replace", shown, t.Instance.Name, d.Source.Instance.Name));
                     }
-                    else result.Line(Loc.T("line.copy", Path.Combine(relRoot, rel), d.Source.Instance.Name, t.Instance.Name));
+                    else result.Line(Loc.T("line.copy", shown, d.Source.Instance.Name, t.Instance.Name));
                     result.Copies++;
                     result.Bytes += sEntry.Size;
                     if (ctx.DryRun) continue;
+                    ctx.Progress?.Next(dst);
                     try
                     {
-                        var src = Path.Combine(roots[d.Source.Id], sEntry.Rel);
-                        var dst = Path.Combine(troot, rel);
-                        if (op.TrashOld && File.Exists(dst)) ctx.Trash.Put(dst, t.Instance, item.Id, Path.Combine(relRoot, rel), "replaced");
-                        CopyFile(src, dst, sEntry.Mtime);
+                        var jop = NewOp(item, stateKey, d.Key, t.Instance, dst, shown);
+                        jop.From = d.Source.Instance.Name;
+                        jop.Size = sEntry.Size;
+                        jop.Mtime = sEntry.Mtime.Ticks;
+                        if (op.TrashOld && File.Exists(dst))
+                        {
+                            var e = ctx.Trash.Put(dst, t.Instance, item.Id, shown, "replaced");
+                            try { jop.CreatedDir = CopyFile(src, dst, sEntry.Mtime); }
+                            catch
+                            {
+                                try { ctx.Trash.Restore(e); } catch { /* it stays in the trash */ }
+                                throw;
+                            }
+                            jop.Type = JournalOpType.Replace;
+                            jop.TrashId = e.Id;
+                            jop.OldSize = e.Size;
+                        }
+                        else if (File.Exists(dst))
+                        {
+                            // An older version that was not changed here: kept so the run can be taken back.
+                            jop.Type = JournalOpType.Update;
+                            jop.OldSize = tEntry?.Size ?? 0;
+                            jop.Backup = ctx.Journal?.NewStorePath(Path.GetFileName(dst));
+                            jop.CreatedDir = CopyFile(src, dst, sEntry.Mtime, jop.Backup);
+                        }
+                        else
+                        {
+                            jop.Type = JournalOpType.Copy;
+                            jop.CreatedDir = CopyFile(src, dst, sEntry.Mtime);
+                        }
+                        ctx.Journal?.Add(jop, t.Id);
                         op.Ok = true;
                     }
                     catch (Exception ex) { Fail(ctx, result, mark, item, rel, t.Instance, ex); }
+                    ctx.Progress?.Finished(sEntry.Size);
                 }
             }
+            if (result.Stopped) break;
         }
 
         if (!ctx.DryRun) Reconciler.Commit(st, replicas, res);
@@ -221,7 +387,8 @@ public static class ItemSync
     static void Fail(SyncContext ctx, ItemResult result, ItemResult.Mark mark, SyncItemDef item, string rel, Instance inst, Exception ex)
     {
         result.Rollback(mark);
-        var sharing = ex is IOException io && (io.HResult & 0xFFFF) is 32 or 33; // sharing / lock violation
+        var code = ex is IOException io ? io.HResult & 0xFFFF : 0;
+        var sharing = code is 32 or 33; // sharing / lock violation
         if ((sharing || ex is UnauthorizedAccessException) && ctx.IsRunning(inst))
         {
             // A running game keeps files open (resource packs, for example) and Windows then refuses to replace them.
@@ -232,28 +399,72 @@ public static class ItemSync
             return;
         }
         result.Failed++;
+        if (code is 39 or 112) // disk full: stop writing at once
+        {
+            ctx.Halted = true;
+            result.NoSpace = Loc.T("log.diskFull", ItemName(item), inst.Name);
+            ctx.Journal?.Note(result.NoSpace, error: true);
+            ctx.Log?.Invoke(LogLevel.Error, result.NoSpace);
+            return;
+        }
         var text = sharing
             ? Loc.T("log.inUse", ItemName(item), rel, inst.Name)
             : Loc.T("log.failed", ItemName(item), rel, inst.Name, ex.Message);
+        ctx.Journal?.Note(text, error: true);
         if (ctx.FirstNotice("fail|" + text)) ctx.Log?.Invoke(LogLevel.Warn, text);
     }
 
-    static void CopyFile(string src, string dst, DateTime mtimeUtc)
+    /// <summary>Creates a folder and returns the top-most folder that did not exist before (null if none).</summary>
+    static string? EnsureDir(string dir)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+        string? top = null;
+        var d = dir;
+        while (!string.IsNullOrEmpty(d) && !Directory.Exists(d))
+        {
+            top = d;
+            d = Path.GetDirectoryName(d);
+        }
+        Directory.CreateDirectory(dir);
+        return top;
+    }
+
+    /// <summary>
+    /// Copies via a temporary file. With <paramref name="backup"/> the old file is moved there first (for undo).
+    /// Returns the top-most folder that had to be created.
+    /// </summary>
+    static string? CopyFile(string src, string dst, DateTime mtimeUtc, string? backup = null)
+    {
+        var created = EnsureDir(Path.GetDirectoryName(dst)!);
         var tmp = dst + ".isync-tmp";
         try
         {
             File.Copy(src, tmp, overwrite: true);
             File.SetLastWriteTimeUtc(tmp, mtimeUtc);
-            if (File.Exists(dst)) PathUtil.ClearReadOnly(dst);
+            if (File.Exists(dst))
+            {
+                PathUtil.ClearReadOnly(dst);
+                if (backup != null)
+                {
+                    PathUtil.MoveFile(dst, backup);
+                    try { File.Move(tmp, dst); }
+                    catch
+                    {
+                        PathUtil.MoveFile(backup, dst);
+                        throw;
+                    }
+                    return created;
+                }
+            }
             File.Move(tmp, dst, overwrite: true);
         }
         catch
         {
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
+            try { if (created != null && !Directory.EnumerateFileSystemEntries(created, "*", SearchOption.AllDirectories).Any(File.Exists)) Directory.Delete(created, true); }
+            catch { /* ignore */ }
             throw;
         }
+        return created;
     }
 
     static bool SameFile(string a, string b)
@@ -277,6 +488,24 @@ public static class ItemSync
         Directory.CreateDirectory(dir);
         File.Copy(file, Path.Combine(dir, Path.GetFileName(file) + "." + DateTime.Now.ToString("yyyyMMdd-HHmmss")), overwrite: true);
         ctx.State.BackedUp[key] = DateTime.Now;
+    }
+
+    /// <summary>Writes a small file (servers.dat, options.txt) and records the old version for undo.</summary>
+    static void WriteRecorded(SyncContext ctx, SyncItemDef item, string stateKey, Instance inst, string path, byte[] data)
+    {
+        var name = Path.GetFileName(path);
+        var jop = NewOp(item, stateKey, "", inst, path, name);
+        jop.Type = JournalOpType.FileWrite;
+        if (ctx.Journal != null && File.Exists(path))
+        {
+            jop.Backup = ctx.Journal.NewStorePath(name);
+            File.Copy(path, jop.Backup, overwrite: true);
+            jop.OldSize = new FileInfo(path).Length;
+        }
+        PathUtil.AtomicWriteBytes(path, data);
+        jop.Size = data.Length;
+        jop.Fingerprint = Journal.Sha(data);
+        ctx.Journal?.Add(jop, inst.Id);
     }
 
     // ============================================================================================ servers
@@ -387,9 +616,13 @@ public static class ItemSync
             if (c != null) payload[k] = c;
         }
 
+        var targets = replicas.Where(t => !heldReplicas.Contains(t.Id) && t.CanWrite &&
+                                          res.Decisions.Any(d => d.Ops.Any(o => o.Target == t))).ToList();
+        ctx.Progress?.BeginItem(ItemName(item), targets.Count, 0);
         foreach (var t in replicas)
         {
             if (heldReplicas.Contains(t.Id)) continue;
+            if (ctx.Stopping) { result.Stopped = true; break; }
             var tOps = res.Decisions.SelectMany(d => d.Ops.Where(o => o.Target == t)).ToList();
             if (!t.CanWrite)
             {
@@ -411,6 +644,8 @@ public static class ItemSync
                 : Loc.T("line.servers", t.Instance.Name, changed, removed));
             if (ctx.DryRun) continue;
 
+            var path = Path.Combine(t.Instance.GameDir, "servers.dat");
+            ctx.Progress?.Next(path);
             try
             {
                 var list = new NbtList(NbtType.Compound);
@@ -425,12 +660,12 @@ public static class ItemSync
                 }
                 var root = (NbtCompound?)sf.Root?.Clone() ?? new NbtCompound();
                 root["servers"] = list;
-                var path = Path.Combine(t.Instance.GameDir, "servers.dat");
                 BackupOnce(ctx, t.Instance, path);
-                PathUtil.AtomicWriteBytes(path, NbtIO.Write(root));
+                WriteRecorded(ctx, item, stateKey, t.Instance, path, NbtIO.Write(root));
                 foreach (var o in tOps) o.Ok = true;
             }
             catch (Exception ex) { Fail(ctx, result, mark, item, "servers.dat", t.Instance, ex); }
+            ctx.Progress?.Finished(0);
         }
 
         if (!ctx.DryRun)
@@ -488,8 +723,10 @@ public static class ItemSync
 
         var res = Reconciler.Decide(stateKey, st, replicas, new ReconcileOptions { IgnoreDeletions = true });
 
+        ctx.Progress?.BeginItem(ItemName(item), replicas.Count(t => t.CanWrite && res.Decisions.Any(d => d.Ops.Any(o => o.Target == t))), 0);
         foreach (var t in replicas)
         {
+            if (ctx.Stopping) { result.Stopped = true; break; }
             var tOps = res.Decisions.SelectMany(d => d.Ops.Where(o => o.Target == t).Select(o => (d, o))).ToList();
             if (!t.CanWrite)
             {
@@ -501,6 +738,8 @@ public static class ItemSync
             result.Copies += tOps.Count;
             result.Line(Loc.T("line.options", t.Instance.Name, tOps.Count, string.Join(", ", tOps.Take(4).Select(x => x.d.Key)) + (tOps.Count > 4 ? ", …" : "")));
             if (ctx.DryRun) continue;
+            var path = Path.Combine(t.Instance.GameDir, "options.txt");
+            ctx.Progress?.Next(path);
             try
             {
                 var ls = lines[t.Id];
@@ -511,13 +750,13 @@ public static class ItemSync
                     var line = d.Key + ":" + d.NewValue;
                     if (idx >= 0) ls[idx] = line; else ls.Add(line);
                 }
-                var path = Path.Combine(t.Instance.GameDir, "options.txt");
                 BackupOnce(ctx, t.Instance, path);
                 var nl = newline[t.Id];
-                PathUtil.AtomicWriteText(path, string.Join(nl, ls) + nl);
+                WriteRecorded(ctx, item, stateKey, t.Instance, path, new System.Text.UTF8Encoding(false).GetBytes(string.Join(nl, ls) + nl));
                 foreach (var (_, o) in tOps) o.Ok = true;
             }
             catch (Exception ex) { Fail(ctx, result, mark, item, "options.txt", t.Instance, ex); }
+            ctx.Progress?.Finished(0);
         }
 
         if (!ctx.DryRun) Reconciler.Commit(st, replicas, res);
@@ -534,7 +773,7 @@ public static class ItemSync
         public long Size { get; init; }
     }
 
-    static (string Value, DateTime Max, long Size) WorldFingerprint(string dir)
+    public static (string Value, DateTime Max, long Size) WorldFingerprint(string dir)
     {
         long count = 0, size = 0;
         var max = DateTime.MinValue;
@@ -548,11 +787,17 @@ public static class ItemSync
         return ($"{count}:{size}:{PathUtil.MtimeKey(max)}", max, size);
     }
 
-    static ItemResult RunWorlds(SyncContext ctx, SyncItemDef item, IReadOnlyList<Instance> instances)
+    static ItemResult RunWorlds(SyncContext ctx, SyncItemDef item, IReadOnlyList<Instance> instances, AppConfig cfg)
     {
         var stateKey = item.StateKey("saves");
         var result = new ItemResult { Item = item, StateKey = stateKey };
         var st = ctx.State.For(stateKey);
+
+        // Worlds that are not ticked (any more) are forgotten: never copied and never deleted elsewhere.
+        foreach (var k in st.Base.Keys.Where(k => !cfg.WorldWanted(k)).ToList()) { st.Base.Remove(k); st.Payload.Remove(k); }
+        foreach (var seen in st.Seen.Values)
+            foreach (var k in seen.Keys.Where(k => !cfg.WorldWanted(k)).ToList()) seen.Remove(k);
+
         var worlds = new Dictionary<string, Dictionary<string, WorldEntry>>();
         var replicas = new List<Replica>();
         var physical = new HashSet<string>();
@@ -573,6 +818,7 @@ public static class ItemSync
                     {
                         var name = Path.GetFileName(dir);
                         if (name.EndsWith(".isync-tmp", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!cfg.WorldWanted(name.ToLowerInvariant())) continue;
                         if (!File.Exists(Path.Combine(dir, "level.dat"))) continue;
                         if (RunningDetector.IsWorldLocked(dir)) { locked = true; break; }
                         var (value, max, size) = WorldFingerprint(dir);
@@ -604,12 +850,26 @@ public static class ItemSync
         });
         result.Held.AddRange(res.Held);
 
+        int opsTotal = 0;
+        long bytesTotal = 0;
+        foreach (var d in res.Decisions)
+            foreach (var op in d.Ops)
+            {
+                opsTotal++;
+                if (op.Type != OpType.Write || d.Source == null || !worlds[d.Source.Id].TryGetValue(d.Key, out var sw0)) continue;
+                bytesTotal += sw0.Size;
+                result.Need(op.Target.Instance.GameDir, sw0.Size);
+            }
+        if (!CheckSpace(ctx, result)) return result;
+        ctx.Progress?.BeginItem(ItemName(item), opsTotal, bytesTotal);
+
         foreach (var d in res.Decisions)
         {
             if (d.Ops.Count == 0) continue;
-            var trashedValues = new HashSet<string>();
+            var trashed = new Dictionary<string, string>();
             foreach (var op in d.Ops)
             {
+                if (ctx.Stopping) { result.Stopped = true; break; }
                 var t = op.Target;
                 var saves = Path.Combine(t.Instance.GameDir, "saves");
                 worlds[t.Id].TryGetValue(d.Key, out var tw);
@@ -619,14 +879,30 @@ public static class ItemSync
                     result.Deletes++;
                     result.Line(Loc.T("line.worldDelete", tw!.Name, t.Instance.Name));
                     if (ctx.DryRun) continue;
+                    var path = Path.Combine(saves, tw.Name);
+                    ctx.Progress?.Next(path);
                     try
                     {
-                        var path = Path.Combine(saves, tw.Name);
-                        if (trashedValues.Add(tw.Value)) ctx.Trash.Put(path, t.Instance, item.Id, Path.Combine("saves", tw.Name), "deleted");
-                        else PathUtil.DeleteDirectory(path);
+                        var jop = NewOp(item, stateKey, d.Key, t.Instance, path, Path.Combine("saves", tw.Name));
+                        jop.Size = tw.Size;
+                        if (trashed.TryGetValue(tw.Value, out var firstId))
+                        {
+                            PathUtil.DeleteDirectory(path);
+                            jop.Type = JournalOpType.WorldDeleteDup;
+                            jop.TrashId = firstId;
+                        }
+                        else
+                        {
+                            var e = ctx.Trash.Put(path, t.Instance, item.Id, Path.Combine("saves", tw.Name), "deleted");
+                            trashed[tw.Value] = e.Id;
+                            jop.Type = JournalOpType.WorldDelete;
+                            jop.TrashId = e.Id;
+                        }
+                        ctx.Journal?.Add(jop, t.Id);
                         op.Ok = true;
                     }
                     catch (Exception ex) { Fail(ctx, result, mark, item, tw.Name, t.Instance, ex); }
+                    ctx.Progress?.Finished(0);
                     continue;
                 }
 
@@ -641,28 +917,87 @@ public static class ItemSync
                 }
                 else result.Line(Loc.T("line.worldCopy", name, d.Source.Instance.Name, t.Instance.Name));
                 if (ctx.DryRun) continue;
+                var src = Path.Combine(d.Source.Instance.GameDir, "saves", sw.Name);
+                var dst = Path.Combine(saves, name);
+                ctx.Progress?.Next(dst);
                 try
                 {
-                    var src = Path.Combine(d.Source.Instance.GameDir, "saves", sw.Name);
-                    var dst = Path.Combine(saves, name);
-                    if (op.TrashOld && Directory.Exists(dst)) ctx.Trash.Put(dst, t.Instance, item.Id, Path.Combine("saves", name), "replaced");
-                    if (!Directory.Exists(dst))
+                    var jop = NewOp(item, stateKey, d.Key, t.Instance, dst, Path.Combine("saves", name));
+                    jop.From = d.Source.Instance.Name;
+                    jop.Size = sw.Size;
+                    if (op.TrashOld && Directory.Exists(dst))
                     {
-                        var tmp = dst + ".isync-tmp";
-                        if (Directory.Exists(tmp)) PathUtil.DeleteDirectory(tmp);
-                        MirrorDirectory(src, tmp);
-                        Directory.Move(tmp, dst);
+                        var e = ctx.Trash.Put(dst, t.Instance, item.Id, Path.Combine("saves", name), "replaced");
+                        try { jop.CreatedDir = CopyWorld(src, dst); }
+                        catch
+                        {
+                            try { ctx.Trash.Restore(e); } catch { /* stays in the trash */ }
+                            throw;
+                        }
+                        jop.Type = JournalOpType.WorldReplace;
+                        jop.TrashId = e.Id;
+                        jop.OldSize = e.Size;
                     }
-                    else MirrorDirectory(src, dst);
-                    op.ResultValue = WorldFingerprint(dst).Value;
+                    else if (Directory.Exists(dst))
+                    {
+                        jop.Type = JournalOpType.WorldUpdate;
+                        jop.OldSize = tw?.Size ?? 0;
+                        if (ctx.Journal != null)
+                        {
+                            jop.Backup = ctx.Journal.NewStorePath(name);
+                            CopyWorld(src, dst, jop.Backup);
+                        }
+                        else MirrorDirectory(src, dst);
+                    }
+                    else
+                    {
+                        jop.Type = JournalOpType.WorldCopy;
+                        jop.CreatedDir = CopyWorld(src, dst);
+                    }
+                    op.ResultValue = jop.Fingerprint = WorldFingerprint(dst).Value;
+                    ctx.Journal?.Add(jop, t.Id);
                     op.Ok = true;
                 }
                 catch (Exception ex) { Fail(ctx, result, mark, item, name, t.Instance, ex); }
+                ctx.Progress?.Finished(sw.Size);
             }
+            if (result.Stopped) break;
         }
 
         if (!ctx.DryRun) Reconciler.Commit(st, replicas, res);
         return result;
+    }
+
+    /// <summary>
+    /// Copies a world into a temporary folder and moves it in place. With <paramref name="backup"/> the old world
+    /// is moved there first (for undo). Returns the top-most folder that had to be created.
+    /// </summary>
+    static string? CopyWorld(string src, string dst, string? backup = null)
+    {
+        var created = EnsureDir(Path.GetDirectoryName(dst)!);
+        var tmp = dst + ".isync-tmp";
+        if (Directory.Exists(tmp)) PathUtil.DeleteDirectory(tmp);
+        try
+        {
+            MirrorDirectory(src, tmp);
+            if (backup != null && Directory.Exists(dst))
+            {
+                PathUtil.MoveDirectory(dst, backup);
+                try { Directory.Move(tmp, dst); }
+                catch
+                {
+                    PathUtil.MoveDirectory(backup, dst);
+                    throw;
+                }
+            }
+            else Directory.Move(tmp, dst);
+        }
+        catch
+        {
+            try { if (Directory.Exists(tmp)) PathUtil.DeleteDirectory(tmp); } catch { /* ignore */ }
+            throw;
+        }
+        return created;
     }
 
     /// <summary>Makes <paramref name="dst"/> an exact copy of <paramref name="src"/>, copying only what differs.</summary>
@@ -693,6 +1028,40 @@ public static class ItemSync
         foreach (var dir in Directory.GetDirectories(dst, "*", SearchOption.AllDirectories).OrderByDescending(x => x.Length))
             if (!Directory.EnumerateFileSystemEntries(dir).Any() && !Directory.Exists(Path.Combine(src, Path.GetRelativePath(dst, dir))))
                 Directory.Delete(dir);
+    }
+
+    /// <summary>All worlds in these instances (for the world picker), biggest copy and newest play time per world.</summary>
+    public static List<WorldInfo> ListWorlds(IEnumerable<Instance> instances, CancellationToken ct = default)
+    {
+        var map = new Dictionary<string, (string Name, List<string> Inst, long Size, DateTime Played)>(StringComparer.Ordinal);
+        foreach (var inst in instances)
+        {
+            var saves = Path.Combine(inst.GameDir, "saves");
+            if (!Directory.Exists(saves)) continue;
+            try
+            {
+                foreach (var dir in Directory.GetDirectories(saves))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var name = Path.GetFileName(dir);
+                    var level = Path.Combine(dir, "level.dat");
+                    if (name.EndsWith(".isync-tmp", StringComparison.OrdinalIgnoreCase) || !File.Exists(level)) continue;
+                    var key = name.ToLowerInvariant();
+                    var size = PathUtil.DirectorySize(dir);
+                    var played = File.GetLastWriteTime(level);
+                    if (map.TryGetValue(key, out var w))
+                    {
+                        w.Inst.Add(inst.Name);
+                        map[key] = (w.Name, w.Inst, Math.Max(w.Size, size), played > w.Played ? played : w.Played);
+                    }
+                    else map[key] = (name, [inst.Name], size, played);
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { /* unreadable instance */ }
+        }
+        return map.Select(kv => new WorldInfo(kv.Key, kv.Value.Name, kv.Value.Inst, kv.Value.Size, kv.Value.Played))
+            .OrderBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
     // ============================================================================================ stats

@@ -24,6 +24,7 @@ public static class AppPaths
     public static string TrashIndex => Path.Combine(TrashDir, "index.json");
     public static string BackupDir => Path.Combine(Home, "backups");
     public static string LogFile => Path.Combine(Home, "log.txt");
+    public static string JournalDir => Path.Combine(Home, "journal");
 
     /// <summary>Short stable id of the data folder, used to name the single-instance mutex.</summary>
     public static string HomeHash => PathUtil.ShortHash(Home.ToLowerInvariant());
@@ -180,6 +181,25 @@ public static class PathUtil
         }
         catch { /* fall through */ }
         return Key(dir);
+    }
+
+    /// <summary>Free bytes on the drive of <paramref name="path"/>; long.MaxValue if that cannot be read (network paths).</summary>
+    public static long FreeSpace(string path)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(path));
+            if (string.IsNullOrEmpty(root) || root.StartsWith(@"\\", StringComparison.Ordinal)) return long.MaxValue;
+            return new DriveInfo(root).AvailableFreeSpace;
+        }
+        catch { return long.MaxValue; }
+    }
+
+    /// <summary>Drive of a path as shown to the user, e.g. "C:".</summary>
+    public static string DriveOf(string path)
+    {
+        try { return (Path.GetPathRoot(Path.GetFullPath(path)) ?? path).TrimEnd('\\'); }
+        catch { return path; }
     }
 
     public static string FormatBytes(long bytes)

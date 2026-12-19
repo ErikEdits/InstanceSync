@@ -95,7 +95,7 @@ public partial class App : Application
 
     /// <summary>
     /// Development helper: renders windows to PNG files and exits (checks the layout without touching the screen).
-    /// Usage: InstanceSync.exe --render out.png [--view main|preview|trash|settings|flow] [--lang en]
+    /// Usage: InstanceSync.exe --render out.png [--view main|preview|trash|settings|flow|protocol] [--lang en]
     /// "flow" ticks an extra instance like a user would, renders the pending bar and the preview, applies,
     /// and writes out.png.txt with OK/FAIL lines.
     /// </summary>
@@ -154,6 +154,58 @@ public partial class App : Application
                 await Task.Delay(800);
                 Check(vm.Items.First(i => i.Def.Id == "servers").Name == "Server list", "language switch updates the lists");
                 RenderToPng(main, png.Replace(".png", "-3-applied-en.png"));
+            }
+            else if (view == "protocol")
+            {
+                // live progress while copying, an opened run with every file, then "undo everything"
+                var main = new MainWindow(Service) { Height = 900 };
+                ShowOffscreen(main);
+                await Task.Delay(2000);
+                var vm = (MainVm)main.DataContext;
+                var worlds = vm.Items.First(i => i.IsWorlds);
+                Check(worlds.ShowWorlds && worlds.Worlds.Count > 0, $"world picker lists {worlds.Worlds.Count} worlds");
+                Check(worlds.Worlds.Count(w => w.Selected) == 2, "the two ticked worlds of the config are ticked");
+                (main.ItemsList.ItemContainerGenerator.ContainerFromItem(worlds) as FrameworkElement)?.BringIntoView();
+                await Task.Delay(400);
+                RenderToPng(main, png.Replace(".png", "-0-worlds.png"));
+
+                var src = vm.AllInstances.First(i => i.Selected && i.Name == "OPSUCHT (10)").Path;
+                var payload = new string('x', 48 * 1024);
+                for (int i = 0; i < 2500; i++) File.WriteAllText(System.IO.Path.Combine(src, "resourcepacks", $"Big Pack {i:0000}.zip"), payload);
+                var c = Service.Config;
+                c.EnabledItems.Add("resourcepacks");
+                Service.ApplyConfig(c);
+                vm.Reload();
+                var before = Service.Journal.Runs.Count;
+                var run = Task.Run(() => Service.RunNow());
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < 20000 && (Service.Progress?.Done ?? 0) < 300) await Task.Delay(10);
+                await Task.Delay(400);
+                Check(vm.LiveVisible && vm.LivePercent > 0 && vm.LiveCurrent.Length > 0, $"live strip: {vm.LiveTitle} | {vm.LiveStats} | {vm.LivePercent:0}%");
+                RenderToPng(main, png.Replace(".png", "-1-live.png"));
+                await run;
+                await Task.Delay(1200);
+                Check(!vm.LiveVisible, "live strip gone after the run");
+                Check(vm.Runs.Count == before + 1, $"run list: {vm.Runs.Count} runs");
+                var first = vm.Runs[0];
+                first.IsExpanded = true;
+                await Task.Delay(1500);
+                Check(first.Ops is { Count: > 0 } && first.Details.Count >= 4, $"opened run shows {first.Ops?.Count} files and {first.Details.Count} info lines");
+                RenderToPng(main, png.Replace(".png", "-2-run-open.png"));
+
+                var copiesBefore = vm.AllInstances.Where(i => i.Selected && i.Path != src)
+                    .Sum(i => Directory.Exists(System.IO.Path.Combine(i.Path, "resourcepacks")) ? Directory.GetFiles(System.IO.Path.Combine(i.Path, "resourcepacks"), "Big Pack*").Length : 0);
+                var res = await Task.Run(() => Service.Undo(Service.Journal.Runs));
+                await Task.Delay(1200);
+                var copiesAfter = vm.AllInstances.Where(i => i.Selected && i.Path != src)
+                    .Sum(i => Directory.Exists(System.IO.Path.Combine(i.Path, "resourcepacks")) ? Directory.GetFiles(System.IO.Path.Combine(i.Path, "resourcepacks"), "Big Pack*").Length : 0);
+                Check(copiesBefore == 7500 && copiesAfter == 0, $"undo all: copies {copiesBefore} -> {copiesAfter} ({res.Summary()})");
+                Check(File.Exists(System.IO.Path.Combine(src, "resourcepacks", "Big Pack 0000.zip")), "the original files stay");
+                Check(Service.Config.Paused && vm.Runs.All(r => !r.CanUndo), "sync paused, every run undone");
+                RenderToPng(main, png.Replace(".png", "-3-undone.png"));
+                vm.ShowMessages = true;
+                await Task.Delay(300);
+                RenderToPng(main, png.Replace(".png", "-4-messages.png"));
             }
             else
             {

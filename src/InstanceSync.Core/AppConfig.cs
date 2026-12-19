@@ -13,6 +13,10 @@ public sealed class AppConfig
     public List<string> CustomFolders { get; set; } = [];
     /// <summary>Game folders added by hand.</summary>
     public List<string> CustomInstanceDirs { get; set; } = [];
+    /// <summary>Worlds: every world (also new ones) instead of only the ticked ones.</summary>
+    public bool SyncAllWorlds { get; set; }
+    /// <summary>Worlds: the ticked world folders (lower-case names).</summary>
+    public List<string> Worlds { get; set; } = [];
     public bool Paused { get; set; }
     public string Language { get; set; } = "de";
     public int TrashDays { get; set; } = 30;
@@ -39,7 +43,11 @@ public sealed class AppConfig
         SelectedInstances.Order().SequenceEqual(o.SelectedInstances.Order()) &&
         EnabledItems.Order().SequenceEqual(o.EnabledItems.Order()) &&
         OptionCategories.Order().SequenceEqual(o.OptionCategories.Order()) &&
-        CustomFolders.Order().SequenceEqual(o.CustomFolders.Order());
+        CustomFolders.Order().SequenceEqual(o.CustomFolders.Order()) &&
+        SyncAllWorlds == o.SyncAllWorlds &&
+        Worlds.Order().SequenceEqual(o.Worlds.Order());
+
+    public bool WorldWanted(string key) => SyncAllWorlds || Worlds.Contains(key);
 
     /// <summary>All items the user can pick: built-in ones plus their own folders.</summary>
     public IReadOnlyList<SyncItemDef> AllItems() =>

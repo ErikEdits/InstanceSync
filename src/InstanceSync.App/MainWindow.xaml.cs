@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Input;
 using Microsoft.Win32;
 using InstanceSync.Core;
 
@@ -24,6 +27,7 @@ public partial class MainWindow : Window
         DataContext = _vm;
         svc.Logged += e => Dispatcher.BeginInvoke(() => _vm.AddLog(e));
         svc.Changed += () => Dispatcher.BeginInvoke(_vm.OnServiceChanged);
+        svc.Journal.Changed += () => Dispatcher.BeginInvoke(_vm.RefreshRuns);
     }
 
     void SyncNow_Click(object sender, RoutedEventArgs e) => _svc.SyncNow();
@@ -124,6 +128,87 @@ public partial class MainWindow : Window
     void BannerPrimary_Click(object sender, RoutedEventArgs e) => ((sender as FrameworkElement)?.Tag as BannerVm)?.Primary?.Invoke();
 
     void BannerSecondary_Click(object sender, RoutedEventArgs e) => ((sender as FrameworkElement)?.Tag as BannerVm)?.Secondary?.Invoke();
+
+    // ============================================================================================ protocol
+
+    void Stop_Click(object sender, RoutedEventArgs e) => _svc.SetPaused(true);
+
+    void RunHeader_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject d && FindParent<System.Windows.Controls.Button>(d) != null) return; // the undo button
+        if ((sender as FrameworkElement)?.Tag is RunVm run) run.IsExpanded = !run.IsExpanded;
+    }
+
+    static T? FindParent<T>(DependencyObject d) where T : DependencyObject
+    {
+        for (var cur = d; cur != null; cur = System.Windows.Media.VisualTreeHelper.GetParent(cur) ?? LogicalTreeHelper.GetParent(cur))
+            if (cur is T t) return t;
+        return null;
+    }
+
+    void RunUndo_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not RunVm run) return;
+        StartUndo([run.Record], Loc.T("undo.confirmOne", run.Record.Start, run.SummaryText));
+    }
+
+    void UndoAll_Click(object sender, RoutedEventArgs e)
+    {
+        var runs = _svc.Journal.Runs.Where(r => r.CanUndo).ToList();
+        StartUndo(runs, Loc.T("undo.confirmAll", runs.Count));
+    }
+
+    void StartUndo(IReadOnlyList<RunRecord> runs, string question)
+    {
+        if (runs.Count == 0 || _svc.Busy)
+        {
+            if (runs.Count == 0) MessageBox.Show(this, Loc.T("undo.nothing"), Loc.T("undo.title"), MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        _svc.RefreshRunning();
+        var running = _svc.RunningAmong(runs);
+        if (running.Count > 0)
+        {
+            MessageBox.Show(this, Loc.T("undo.closeFirst", string.Join(", ", running)), Loc.T("undo.title"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (MessageBox.Show(this, question, Loc.T("undo.title"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+        Task.Run(() => _svc.Undo(runs)).ContinueWith(t => Dispatcher.BeginInvoke(() =>
+        {
+            _vm.Reload(_vm.BuildDraft());
+            var r = t.Exception == null ? t.Result : null;
+            var text = r == null ? t.Exception!.GetBaseException().Message : Loc.T("undo.done", r.Summary());
+            if (r is { Errors.Count: > 0 }) text += "\n\n" + string.Join("\n", r.Errors.Take(8));
+            MessageBox.Show(this, text, Loc.T("undo.title"), MessageBoxButton.OK,
+                r == null || r.Failed > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information);
+        }));
+    }
+
+    void ExportRun_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not RunVm run) return;
+        var dlg = new SaveFileDialog
+        {
+            FileName = $"InstanceSync-{run.Record.Start:yyyy-MM-dd_HH-mm-ss}.csv",
+            Filter = "CSV (*.csv)|*.csv|Text (*.txt)|*.txt",
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        static string Cell(string? v) => v == null ? "" : v.IndexOfAny([';', '"', '\n']) >= 0 ? "\"" + v.Replace("\"", "\"\"") + "\"" : v;
+        var sb = new StringBuilder();
+        sb.AppendLine(Loc.T("export.header"));
+        foreach (var op in _svc.Journal.ReadOps(run.Record))
+            sb.AppendLine(string.Join(";", Cell(op.Time.ToString("yyyy-MM-dd HH:mm:ss")), Cell(Loc.T("op." + op.Type)), Cell(ItemSync.ItemName(op.Item)),
+                Cell(op.Instance), Cell(op.Rel), Cell(op.From), op.Size.ToString(), Cell(op.Path)));
+        try { File.WriteAllText(dlg.FileName, sb.ToString(), new UTF8Encoding(true)); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "InstanceSync", MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+
+    void OpenJournal_Click(object sender, RoutedEventArgs e)
+    {
+        Directory.CreateDirectory(AppPaths.JournalDir);
+        Process.Start(new ProcessStartInfo(AppPaths.JournalDir) { UseShellExecute = true });
+    }
 
     void OpenLog_Click(object sender, RoutedEventArgs e)
     {

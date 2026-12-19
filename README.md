@@ -19,7 +19,7 @@ in one and it is gone in the others too. It runs quietly in the system tray.
 | Settings | `options.txt`, by category: key bindings, video, sound, controls, chat, skin, language, active resource packs, everything else |
 | Resource packs, shader packs, screenshots | the folders of the same name |
 | Xaero's maps, JourneyMap | waypoints and map data |
-| Worlds | `saves`, **only while the instance is closed** and no world is open |
+| Worlds | `saves`, **only the worlds you tick** (or all of them), and only while the instance is closed and no world is open |
 | Config | `config` folder (off by default; only useful for instances with the same mods) |
 | Your own folders | any other folder in the instances, e.g. `axiom`, `replay_recordings` or `kubejs` |
 
@@ -35,6 +35,22 @@ Found automatically:
 
 Anything that is not found can be added as a folder by hand.
 
+## Live log and undo
+
+The log at the bottom of the window shows every run:
+
+- While a sync runs: a progress bar, files and GB done, speed, time left, free space per drive and the full path of
+  the file being copied. **Stop** halts it at once (between two files); the rest follows when you resume.
+- Every run can be opened: what started it, how long it took, the average speed, which items and instances it
+  touched, the biggest files, the free space before and after, notes and errors, and a list of every changed file
+  with its full path (can be saved as a CSV file).
+- **Undo** takes back one run, **Undo everything** takes back all of them. Copies made by InstanceSync are removed,
+  replaced and deleted files come back, server lists and settings get their old state. A file you changed yourself
+  since then is not deleted but moved to the trash. Afterwards the sync is paused, so nothing is copied again right
+  away.
+
+The log is saved in `%APPDATA%\InstanceSync\journal` and kept as long as the trash (30 days by default).
+
 ## Safety
 
 - **Nothing is lost.** Every deleted or replaced file goes to InstanceSync's own trash first and stays there for
@@ -47,13 +63,16 @@ Anything that is not found can be added as a folder by hand.
   closed. Worlds are only touched while the instance is closed and no world is locked.
 - `options.txt` and `servers.dat` are backed up once before the first change.
 - Conflicts: if the same file was changed in two instances, the newer one wins and the older one goes to the trash.
+- **Free space check.** Nothing is copied if a drive would end up with less than 2 GB free. The preview shows the
+  total size and what each drive needs.
+- Files with the same content are not copied again; only their time stamp is aligned.
 
 ## Install
 
 Download `InstanceSync-Setup-x.y.z.exe` from the releases and run it. No admin rights are needed. It installs
 to `%LOCALAPPDATA%\Programs\InstanceSync` and can start with Windows. Uninstall it from the Windows settings.
 
-Your settings, the sync state, the trash and the log are kept in `%APPDATA%\InstanceSync`.
+Your settings, the sync state, the trash and the logs are kept in `%APPDATA%\InstanceSync`.
 
 ## Build
 
@@ -95,7 +114,15 @@ LabyMod, NoRisk, Prism und weitere.
   Welten und so weiter.
 - Was in einer Instanz dazukommt, kommt überall an. Was gelöscht wird, verschwindet überall.
 - Gelöschtes und Ersetztes landet 30 Tage im eigenen Papierkorb.
-- Welten werden nur abgeglichen, wenn die Instanz geschlossen ist.
+- Welten: Du wählst einzeln aus, welche Welten abgeglichen werden (oder alle). Das passiert nur, wenn die Instanz
+  geschlossen ist.
+- Live-Protokoll: Fortschrittsbalken, Tempo, Restzeit, freier Speicher und der volle Pfad der aktuellen Datei.
+  Mit **Stopp** hält ein Abgleich sofort an.
+- Jeder Durchlauf lässt sich aufklappen. Dort stehen jede geänderte Datei mit Pfad und die Details. Das Protokoll
+  wird gespeichert.
+- **Rückgängig** pro Durchlauf oder **Alles rückgängig**: Alles ist danach wie vorher. Was du seitdem selbst
+  geändert hast, landet im Papierkorb statt gelöscht zu werden.
+- Platzprüfung: Es wird nichts kopiert, wenn auf einem Laufwerk weniger als 2 GB frei bleiben würden.
 - Mods werden nie synchronisiert. Jede Instanz behält ihre eigenen.
 - Das Programm läuft im Hintergrund im Tray und kann mit Windows starten.
 - Die Oberfläche gibt es auf Deutsch und Englisch.
