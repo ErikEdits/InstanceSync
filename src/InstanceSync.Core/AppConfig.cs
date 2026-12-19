@@ -1,0 +1,50 @@
+using System.Text.Json;
+
+namespace InstanceSync.Core;
+
+public sealed class AppConfig
+{
+    /// <summary>Ids (normalised lower-case paths) of the instances that take part.</summary>
+    public List<string> SelectedInstances { get; set; } = [];
+    /// <summary>Ids of the enabled sync items (see <see cref="SyncItemDef"/>).</summary>
+    public List<string> EnabledItems { get; set; } = [];
+    public List<string> OptionCategories { get; set; } = [.. Core.OptionCategories.Default];
+    /// <summary>Extra folders (relative to the game folder) the user wants to sync.</summary>
+    public List<string> CustomFolders { get; set; } = [];
+    /// <summary>Game folders added by hand.</summary>
+    public List<string> CustomInstanceDirs { get; set; } = [];
+    public bool Paused { get; set; }
+    public string Language { get; set; } = "de";
+    public int TrashDays { get; set; } = 30;
+    public bool TrayHintShown { get; set; }
+
+    static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+
+    public static AppConfig Load()
+    {
+        try
+        {
+            if (File.Exists(AppPaths.ConfigFile))
+                return JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(AppPaths.ConfigFile), Json) ?? new AppConfig();
+        }
+        catch { /* defaults */ }
+        return new AppConfig();
+    }
+
+    public void Save() => PathUtil.AtomicWriteText(AppPaths.ConfigFile, JsonSerializer.Serialize(this, Json));
+
+    public AppConfig Clone() => JsonSerializer.Deserialize<AppConfig>(JsonSerializer.Serialize(this, Json), Json)!;
+
+    public bool SameSyncSetup(AppConfig o) =>
+        SelectedInstances.Order().SequenceEqual(o.SelectedInstances.Order()) &&
+        EnabledItems.Order().SequenceEqual(o.EnabledItems.Order()) &&
+        OptionCategories.Order().SequenceEqual(o.OptionCategories.Order()) &&
+        CustomFolders.Order().SequenceEqual(o.CustomFolders.Order());
+
+    /// <summary>All items the user can pick: built-in ones plus their own folders.</summary>
+    public IReadOnlyList<SyncItemDef> AllItems() =>
+        [.. SyncItemDef.BuiltIn, .. CustomFolders.Select(SyncItemDef.CustomFolder)];
+
+    public IReadOnlyList<SyncItemDef> ActiveItems() =>
+        AllItems().Where(i => EnabledItems.Contains(i.Id)).ToList();
+}
