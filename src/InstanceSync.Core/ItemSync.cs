@@ -30,6 +30,10 @@ public sealed class SyncContext
     /// <summary>Set when a drive ran full: nothing more is written in this run.</summary>
     public bool Halted { get; set; }
     public bool Stopping => Halted || Cancel.IsCancellationRequested;
+    /// <summary>More than this many bytes in one run wait for the user's OK (long.MaxValue = never ask).</summary>
+    public long BigLimit { get; init; } = long.MaxValue;
+    /// <summary>Bytes this run already copies (or is allowed to copy).</summary>
+    public long BigUsed { get; set; }
 }
 
 /// <summary>What one sync (or preview) of one item did.</summary>
@@ -44,6 +48,11 @@ public sealed class ItemResult
     public int Touched { get; set; }
     public int Failed { get; set; }
     public int Waiting { get; set; }
+    /// <summary>Bytes (and copies) that wait for the user's OK because the run would copy a lot at once.</summary>
+    public long BigWaiting { get; set; }
+    public int BigWaitingFiles { get; set; }
+    /// <summary>Packs not copied because the instance already has another version of them.</summary>
+    public int OtherVersion { get; set; }
     public long Bytes { get; set; }
     /// <summary>Stopped by "pause" before everything was done.</summary>
     public bool Stopped { get; set; }
@@ -148,6 +157,23 @@ public static class ItemSync
         return true;
     }
 
+    /// <summary>
+    /// A run that would copy more than <see cref="SyncContext.BigLimit"/> waits for the user's OK. Nothing of this item
+    /// is done or committed then, so it is all still there for the next run.
+    /// </summary>
+    static bool CheckBig(SyncContext ctx, ItemResult result, long bytes, int files)
+    {
+        if (ctx.DryRun || bytes <= 0) return true;
+        if (ctx.BigUsed + bytes <= ctx.BigLimit)
+        {
+            ctx.BigUsed += bytes;
+            return true;
+        }
+        result.BigWaiting = bytes;
+        result.BigWaitingFiles = files;
+        return false;
+    }
+
     // ============================================================================================ folders
 
     sealed class FileEntry
@@ -234,9 +260,10 @@ public static class ItemSync
             AllowMassDelete = r => ctx.AllowMassDelete(stateKey, r.Id),
         });
         result.Held.AddRange(res.Held);
+        if (item.Id is "resourcepacks" or "shaderpacks") KeepOneVersion(ctx, result, relRoot, res, scans);
 
-        int opsTotal = 0;
-        long bytesTotal = 0;
+        int opsTotal = 0, copyFiles = 0;
+        long bytesTotal = 0, copyBytes = 0;
         foreach (var d in res.Decisions)
             foreach (var op in d.Ops)
             {
@@ -244,8 +271,14 @@ public static class ItemSync
                 if (op.Type != OpType.Write || d.Source == null || !scans[d.Source.Id].TryGetValue(d.Key, out var se)) continue;
                 bytesTotal += se.Size;
                 result.Need(roots[op.Target.Id], se.Size);
+                // known to be the same content: only the time stamp changes, that is no copy
+                if (scans[op.Target.Id].TryGetValue(d.Key, out var te) && !op.TrashOld && te.Size == se.Size &&
+                    same.TryGetValue((op.Target.Id, d.Key), out var isSame) && isSame) continue;
+                copyBytes += se.Size;
+                copyFiles++;
             }
         if (!CheckSpace(ctx, result)) return result;
+        if (!CheckBig(ctx, result, copyBytes, copyFiles)) return result;
         ctx.Progress?.BeginItem(ItemName(item), opsTotal, bytesTotal);
 
         foreach (var d in res.Decisions)
@@ -382,6 +415,90 @@ public static class ItemSync
 
         if (!ctx.DryRun) Reconciler.Commit(st, replicas, res);
         return result;
+    }
+
+    static string TopOf(string key)
+    {
+        var i = key.IndexOf('/');
+        return i < 0 ? key : key[..i];
+    }
+
+    static string FirstPart(string rel) => rel.Replace('\\', '/').Split('/')[0];
+
+    /// <summary>
+    /// Resource and shader packs: an instance that already has some version of a pack gets no other version of it
+    /// (it keeps LIGHT-Shaders 1.9.1; 1.9.0 and 1.9.2 from other instances are not added). An instance without any
+    /// version gets only the newest one. This rule never deletes or replaces anything. A skipped copy is simply
+    /// not done, so the next run skips it again and nothing is ever deleted because of it.
+    /// </summary>
+    static void KeepOneVersion(SyncContext ctx, ItemResult result, string relRoot, DecideResult res,
+        Dictionary<string, Dictionary<string, FileEntry>> scans)
+    {
+        var deleted = new HashSet<(string, string)>();
+        foreach (var d in res.Decisions)
+            foreach (var op in d.Ops)
+                if (op.Type == OpType.Delete) deleted.Add((op.Target.Id, d.Key));
+
+        // what each instance has (top-level entries) and which pack families stay there after this run's deletions
+        var present = new Dictionary<string, HashSet<string>>();
+        var stays = new Dictionary<string, Dictionary<string, List<string>>>();
+        foreach (var (id, scan) in scans)
+        {
+            var tops = new HashSet<string>(StringComparer.Ordinal);
+            var fams = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (var (key, entry) in scan)
+            {
+                var top = TopOf(key);
+                tops.Add(top);
+                if (deleted.Contains((id, key))) continue;
+                if (PackVersions.Of(top) is not { } f) continue;
+                if (!fams.TryGetValue(f.Name, out var names)) fams[f.Name] = names = [];
+                var shown = FirstPart(entry.Rel);
+                if (!names.Contains(shown)) names.Add(shown);
+            }
+            present[id] = tops;
+            stays[id] = fams;
+        }
+
+        // copies that would bring a pack into an instance that does not have this entry yet
+        var incoming = new Dictionary<(string Target, string Family), List<(string Top, int[] Version, DateTime Time, Decision D, Op Op, string Shown)>>();
+        foreach (var d in res.Decisions)
+            foreach (var op in d.Ops)
+            {
+                if (op.Type != OpType.Write || d.Source == null) continue;
+                var top = TopOf(d.Key);
+                if (present[op.Target.Id].Contains(top)) continue; // the same pack is there already: normal update
+                if (PackVersions.Of(top) is not { } f) continue;
+                var src = scans[d.Source.Id].TryGetValue(d.Key, out var e) ? e : null;
+                var k = (op.Target.Id, f.Name);
+                if (!incoming.TryGetValue(k, out var list)) incoming[k] = list = [];
+                list.Add((top, f.Version, src?.Mtime ?? DateTime.MinValue, d, op, src != null ? FirstPart(src.Rel) : top));
+            }
+
+        var byVersion = Comparer<int[]>.Create(PackVersions.Compare);
+        foreach (var ((target, family), list) in incoming)
+        {
+            string? keep = null;
+            var have = stays[target].GetValueOrDefault(family);
+            if (have == null || have.Count == 0)
+            {
+                // nothing of this pack there yet: only the newest version comes
+                keep = list.OrderByDescending(x => x.Version, byVersion).ThenByDescending(x => x.Time).First().Top;
+            }
+            var counted = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var x in list)
+            {
+                if (x.Top == keep) continue;
+                x.D.Ops.Remove(x.Op);
+                if (!counted.Add(x.Top)) continue;
+                result.OtherVersion++;
+                if (ctx.DryRun)
+                {
+                    var other = have is { Count: > 0 } ? string.Join(", ", have) : list.First(y => y.Top == keep).Shown;
+                    result.Line(Loc.T("line.otherVersion", Path.Combine(relRoot, x.Shown), x.Op.Target.Instance.Name, other));
+                }
+            }
+        }
     }
 
     static void Fail(SyncContext ctx, ItemResult result, ItemResult.Mark mark, SyncItemDef item, string rel, Instance inst, Exception ex)
@@ -861,6 +978,7 @@ public static class ItemSync
                 result.Need(op.Target.Instance.GameDir, sw0.Size);
             }
         if (!CheckSpace(ctx, result)) return result;
+        if (!CheckBig(ctx, result, bytesTotal, res.Decisions.Sum(d => d.Ops.Count(o => o.Type == OpType.Write)))) return result;
         ctx.Progress?.BeginItem(ItemName(item), opsTotal, bytesTotal);
 
         foreach (var d in res.Decisions)

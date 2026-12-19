@@ -34,6 +34,19 @@
             </DockPanel>
         </Border>
 
+        <Border Style="{StaticResource RowBorder}" Padding="16,9">
+            <DockPanel>
+                <TextBlock Text="{Binding [settings.confirmBig], Source={x:Static core:Loc.I}}" Width="260" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <TextBox x:Name="ConfirmBigBox" Width="70" HorizontalAlignment="Left" VerticalAlignment="Center" />
+            </DockPanel>
+        </Border>
+
+        <Border Style="{StaticResource RowBorder}" Padding="16,11">
+            <CheckBox x:Name="NotifyBox">
+                <TextBlock Text="{Binding [settings.notify], Source={x:Static core:Loc.I}}" TextWrapping="Wrap" />
+            </CheckBox>
+        </Border>
+
         <Border Style="{StaticResource RowBorder}" Padding="10,7,16,9">
             <StackPanel>
                 <Button Style="{StaticResource GhostBtn}" HorizontalAlignment="Left" Margin="0"

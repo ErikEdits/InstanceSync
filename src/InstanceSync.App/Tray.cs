@@ -11,12 +11,21 @@ public sealed class Tray : IDisposable
 {
     readonly Forms.NotifyIcon _icon;
     readonly Forms.ToolStripMenuItem _open, _sync, _pause, _exit;
-    readonly HashSet<string> _notifiedHeld = new();
     readonly SyncService _svc;
+    readonly Notifier _notifier;
+    readonly System.Windows.Threading.DispatcherTimer _collect;
 
-    public Tray(SyncService svc, Action open, Action exit)
+    public Tray(SyncService svc, Action open, Action exit, Func<bool> windowActive)
     {
         _svc = svc;
+        _notifier = new Notifier(() => _svc.Config, Show, windowActive);
+        // runs that end within a few seconds of each other become one notification
+        _collect = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+        _collect.Tick += (_, _) =>
+        {
+            _collect.Stop();
+            _notifier.Flush();
+        };
         var stream = Application.GetResourceStream(new Uri("pack://application:,,,/app.ico"))!.Stream;
         _icon = new Forms.NotifyIcon
         {
@@ -51,21 +60,25 @@ public sealed class Tray : IDisposable
     public void Refresh()
     {
         UpdateTexts();
-        foreach (var h in _svc.Held)
-        {
-            var key = h.StateKey + "|" + h.Instance.Id + "|" + h.Count;
-            if (!_notifiedHeld.Add(key)) continue;
-            var item = h.StateKey.Split('|')[0];
-            var def = _svc.Config.AllItems().FirstOrDefaultById(item);
-            var name = def != null ? ItemSync.ItemName(def) : item;
-            _icon.ShowBalloonTip(8000, Loc.T("tray.heldTitle"), Loc.T("banner.held", name, h.Instance.Name, h.Count, h.Total), Forms.ToolTipIcon.Warning);
-        }
+        _notifier.CheckWaiting(_svc);
     }
+
+    /// <summary>A run ended (called on the UI thread).</summary>
+    public void OnRun(RunSummary s)
+    {
+        if (!_notifier.Add(s)) return;
+        _collect.Stop();
+        _collect.Start();
+    }
+
+    void Show(string title, string text, bool warning) =>
+        _icon.ShowBalloonTip(8000, title, text, warning ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
 
     public void ShowHint(string title, string text) => _icon.ShowBalloonTip(5000, title, text, Forms.ToolTipIcon.Info);
 
     public void Dispose()
     {
+        _collect.Stop();
         _icon.Visible = false;
         _icon.Dispose();
     }

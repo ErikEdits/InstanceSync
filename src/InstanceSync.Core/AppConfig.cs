@@ -20,6 +20,12 @@ public sealed class AppConfig
     public bool Paused { get; set; }
     public string Language { get; set; } = "de";
     public int TrashDays { get; set; } = 30;
+    /// <summary>A run that would copy more than this many MB waits for an OK (0 = never ask).</summary>
+    public int ConfirmAboveMb { get; set; } = 500;
+    /// <summary>Windows notifications after background syncs, on errors and when something waits for an OK.</summary>
+    public bool Notify { get; set; } = true;
+    /// <summary>"instance id|folder|pack" of double pack versions the user chose to keep (no banner for them).</summary>
+    public List<string> KeepDuplicates { get; set; } = [];
     public bool TrayHintShown { get; set; }
 
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };

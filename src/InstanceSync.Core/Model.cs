@@ -21,6 +21,18 @@ public sealed class Instance
 
 public enum ItemKind { Folder, Servers, Options, Worlds }
 
+/// <summary>What a finished run changed (for the Windows notifications).</summary>
+public sealed record RunSummary(string Trigger, int Copies, int Deletes, int Replaced, int Failed, long Bytes, List<string> Items, bool Stopped)
+{
+    public int Changes => Copies + Deletes + Replaced;
+}
+
+/// <summary>Copies of one item that wait for the user's OK because they are big.</summary>
+public sealed record BigItem(long Bytes, int Files, string Item);
+
+/// <summary>Everything that waits for the user's OK.</summary>
+public sealed record BigWait(long Bytes, int Files, List<string> Items);
+
 /// <summary>Something that can be synchronised between instances.</summary>
 public sealed record SyncItemDef(string Id, ItemKind Kind, string[] Paths, bool Risky = false, bool Custom = false)
 {

@@ -17,11 +17,26 @@ in one and it is gone in the others too. It runs quietly in the system tray.
 | Schematics | `schematics` folder (Litematica, Create, WorldEdit) |
 | Server list | `servers.dat`: servers are added, renamed, removed and reordered entry by entry, and icons are kept |
 | Settings | `options.txt`, by category: key bindings, video, sound, controls, chat, skin, language, active resource packs, everything else |
-| Resource packs, shader packs, screenshots | the folders of the same name |
+| Resource packs, shader packs, screenshots | the folders of the same name; packs follow the one-version rule below |
 | Xaero's maps, JourneyMap | waypoints and map data |
 | Worlds | `saves`, **only the worlds you tick** (or all of them), and only while the instance is closed and no world is open |
 | Config | `config` folder (off by default; only useful for instances with the same mods) |
 | Your own folders | any other folder in the instances, e.g. `axiom`, `replay_recordings` or `kubejs` |
+
+## One version per pack
+
+Resource packs and shader packs are recognised by their name without the version number:
+`LIGHT-Shaders-1.9.1.zip` and `LIGHT-Shaders-1.9.2.zip` are the same pack.
+
+- An instance that already has some version of a pack gets no other version of it. It keeps its own.
+- An instance that has no version of it gets only the newest one.
+- This rule never deletes or replaces anything. The preview shows what is left out.
+- Names without a version number (`Anime Pack.zip`) are always their own pack. `Faithful 32x` and `Faithful 64x`
+  stay two packs.
+
+**Clean up** lists instances that already hold several versions of one pack. The version that is switched on in
+the game (`options.txt`, Iris/Oculus/OptiFine settings) stays, otherwise the newest one. The others can be moved
+to the trash with one click, only in that instance. The clean-up is in the log and can be undone.
 
 ## Supported launchers
 
@@ -66,6 +81,11 @@ The log is saved in `%APPDATA%\InstanceSync\journal` and kept as long as the tra
 - **Free space check.** Nothing is copied if a drive would end up with less than 2 GB free. The preview shows the
   total size and what each drive needs.
 - Files with the same content are not copied again; only their time stamp is aligned.
+- **Big syncs ask first.** If a background run would copy more than 500 MB (configurable, 0 = never ask), it
+  waits. A bar at the top shows the size, with **Preview** and **Copy now**. "Sync now" and applying a new
+  selection do not ask, you started those yourself.
+- **Windows notifications** after a background sync, on errors and when something waits for you. Runs close
+  together become one message, and nothing is shown while the window is in front. Can be switched off.
 
 ## Install
 
@@ -123,6 +143,15 @@ LabyMod, NoRisk, Prism und weitere.
 - **Rückgängig** pro Durchlauf oder **Alles rückgängig**: Alles ist danach wie vorher. Was du seitdem selbst
   geändert hast, landet im Papierkorb statt gelöscht zu werden.
 - Platzprüfung: Es wird nichts kopiert, wenn auf einem Laufwerk weniger als 2 GB frei bleiben würden.
+- Eine Version pro Pack: Hat eine Instanz schon irgendeine Version eines Resource- oder Shaderpacks (z. B.
+  LIGHT-Shaders 1.9.1), kommen andere Versionen (1.9.0, 1.9.2) nicht mehr dazu. Eine Instanz ohne das Pack bekommt
+  nur die neueste. Gelöscht oder ersetzt wird dadurch nichts.
+- **Aufräumen**: zeigt Instanzen, in denen schon mehrere Versionen eines Packs liegen. Die im Spiel aktive (sonst
+  die neueste) bleibt, die anderen kommen auf Knopfdruck in den Papierkorb, nur in dieser Instanz. Rückgängig geht.
+- Große Abgleiche fragen zuerst: Würde ein Abgleich im Hintergrund mehr als 500 MB kopieren (einstellbar, 0 = nie
+  fragen), wartet er auf dein OK. Oben erscheint ein Balken mit **Vorschau** und **Jetzt kopieren**.
+- Windows-Benachrichtigungen nach einem Abgleich im Hintergrund, bei Fehlern und wenn etwas auf dich wartet
+  (abschaltbar).
 - Mods werden nie synchronisiert. Jede Instanz behält ihre eigenen.
 - Das Programm läuft im Hintergrund im Tray und kann mit Windows starten.
 - Die Oberfläche gibt es auf Deutsch und Englisch.

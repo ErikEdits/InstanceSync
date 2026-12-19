@@ -54,8 +54,10 @@ public partial class App : Application
         var cfg = AppConfig.Load();
         Loc.I.Language = cfg.Language;
         Service = new SyncService(cfg);
-        TrayIcon = new Tray(Service, () => Dispatcher.BeginInvoke(ShowMain), () => Dispatcher.BeginInvoke(ExitApp));
+        TrayIcon = new Tray(Service, () => Dispatcher.BeginInvoke(ShowMain), () => Dispatcher.BeginInvoke(ExitApp),
+            () => _window is { IsVisible: true, IsActive: true, WindowState: not WindowState.Minimized });
         Service.Changed += () => Dispatcher.BeginInvoke(() => TrayIcon?.Refresh());
+        Service.RunFinished += s => Dispatcher.BeginInvoke(() => TrayIcon?.OnRun(s));
         Task.Run(Service.Start);
 
         if (!args.Contains("--minimized")) ShowMain();
@@ -95,7 +97,7 @@ public partial class App : Application
 
     /// <summary>
     /// Development helper: renders windows to PNG files and exits (checks the layout without touching the screen).
-    /// Usage: InstanceSync.exe --render out.png [--view main|preview|trash|settings|flow|protocol] [--lang en]
+    /// Usage: InstanceSync.exe --render out.png [--view main|preview|trash|settings|flow|protocol|dups|big] [--lang en]
     /// "flow" ticks an extra instance like a user would, renders the pending bar and the preview, applies,
     /// and writes out.png.txt with OK/FAIL lines.
     /// </summary>
@@ -108,6 +110,7 @@ public partial class App : Application
         Service = new SyncService(cfg) { UseLogFallback = false };
         Service.Rescan();
         Service.RefreshRunning();
+        Service.RefreshDuplicates();
         if (view != "flow")
         {
             Service.Log(LogLevel.Info, Loc.T("log.started", cfg.SelectedInstances.Count, cfg.ActiveItems().Count));
@@ -206,6 +209,45 @@ public partial class App : Application
                 vm.ShowMessages = true;
                 await Task.Delay(300);
                 RenderToPng(main, png.Replace(".png", "-4-messages.png"));
+            }
+            else if (view == "dups")
+            {
+                var w = new DuplicatesWindow(Service);
+                ShowOffscreen(w);
+                await Task.Delay(2500);
+                Check(w.Groups.Count == 2, $"clean-up list shows {w.Groups.Count} packs: " + string.Join(", ", w.Groups.Select(g => g.Instance + " " + g.Group.Files.Count)));
+                var light = w.Groups.FirstOrDefault(g => g.Group.Pack == "light shaders");
+                Check(light != null && light.Rows.Count(r => r.Checked) == 2 && light.Rows.Single(r => !r.Checked).Name == "LIGHT-Shaders-1.9.1.zip",
+                    "the active shader (1.9.1) is not ticked, the two others are");
+                RenderToPng(w, png);
+            }
+            else if (view == "big")
+            {
+                // a background run that would copy more than the limit: banner, then "copy now"
+                var c = Service.Config;
+                c.ConfirmAboveMb = 1;
+                c.EnabledItems.Add("resourcepacks");
+                Service.ApplyConfig(c);
+                var src = Service.Instances.First(i => i.Name == "OPSUCHT (10)").GameDir;
+                File.WriteAllText(System.IO.Path.Combine(src, "resourcepacks", "Huge Pack.zip"), new string('h', 900 * 1024));
+                await Task.Run(() => Service.RunNow(null, "change"));
+                var main = new MainWindow(Service);
+                ShowOffscreen(main);
+                await Task.Delay(2500);
+                var vm = (MainVm)main.DataContext;
+                var banner = vm.Banners.FirstOrDefault(b => b.SecondaryAccent);
+                Check(Service.BigWaiting != null && banner != null, "banner: " + banner?.Text);
+                Check(vm.Banners.Any(b => b.PrimaryText == Loc.T("banner.dupsShow")), "clean-up banner is there too");
+                RenderToPng(main, png.Replace(".png", "-1-banner.png"));
+                banner?.Secondary?.Invoke();
+                await Task.Delay(300);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                await Task.Run(() => Service.RunNow(null, "bigOk"));
+                await Task.Delay(1500);
+                var copies = Service.Instances.Where(i => i.GameDir != src && Service.Config.SelectedInstances.Contains(i.Id))
+                    .Count(i => File.Exists(System.IO.Path.Combine(i.GameDir, "resourcepacks", "Huge Pack.zip")));
+                Check(Service.BigWaiting == null && copies == 3 && vm.Banners.All(b => !b.SecondaryAccent), $"after \"copy now\": {copies} copies, banner gone");
+                RenderToPng(main, png.Replace(".png", "-2-copied.png"));
             }
             else
             {

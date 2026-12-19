@@ -18,6 +18,8 @@ public sealed class SyncService : IDisposable
     readonly Dictionary<string, DateTime> _notices = new(StringComparer.Ordinal);            // messages already shown
     readonly Dictionary<string, HashSet<string>> _waitingItems = new(StringComparer.Ordinal); // instance id → items to redo when it closes
     readonly Dictionary<string, (DateTime Due, string Trigger)> _due = new();
+    readonly Dictionary<string, BigItem> _big = new(StringComparer.Ordinal);                 // state key → copies waiting for an OK
+    List<DupGroup> _dups = [];
     readonly AutoResetEvent _wake = new(false);
     readonly List<FileSystemWatcher> _watchers = [];
     readonly List<LogEntry> _log = [];
@@ -31,7 +33,10 @@ public sealed class SyncService : IDisposable
     public const string All = "*";
 
     // What started a run, most important first (shown in the history).
-    static readonly string[] TriggerOrder = ["manual", "setup", "resume", "held", "gameClosed", "change", "start", "periodic"];
+    static readonly string[] TriggerOrder = ["manual", "bigOk", "setup", "resume", "held", "gameClosed", "change", "start", "periodic"];
+
+    /// <summary>Runs the user started directly. They copy everything at once, the others ask before a big copy.</summary>
+    static readonly HashSet<string> UserTriggers = ["manual", "bigOk", "setup"];
 
     public SyncService(AppConfig config)
     {
@@ -46,6 +51,8 @@ public sealed class SyncService : IDisposable
     public Journal Journal { get; }
     public event Action<LogEntry>? Logged;
     public event Action? Changed;
+    /// <summary>After every run (for the Windows notifications).</summary>
+    public event Action<RunSummary>? RunFinished;
 
     /// <summary>Tests replace the process scan with a fixed set of running game folders.</summary>
     public Func<HashSet<string>>? RunningOverride { get; set; }
@@ -58,6 +65,17 @@ public sealed class SyncService : IDisposable
     public IReadOnlyList<Instance> Instances { get { lock (_lock) return _instances.ToList(); } }
     public IReadOnlyList<HeldDeletion> Held { get { lock (_lock) return _held.Values.ToList(); } }
     public IReadOnlyList<string> SpaceProblems { get { lock (_lock) return _space.Values.ToList(); } }
+    /// <summary>Copies a background run did not start because they are big; null if nothing waits.</summary>
+    public BigWait? BigWaiting
+    {
+        get
+        {
+            lock (_lock)
+                return _big.Count == 0 ? null : new BigWait(_big.Values.Sum(b => b.Bytes), _big.Values.Sum(b => b.Files), _big.Values.Select(b => b.Item).Distinct().ToList());
+        }
+    }
+    /// <summary>Instances that hold several versions of one pack (without the ones the user chose to keep).</summary>
+    public IReadOnlyList<DupGroup> Duplicates { get { lock (_lock) return _dups.ToList(); } }
     public IReadOnlyList<LogEntry> RecentLog { get { lock (_lock) return _log.ToList(); } }
     public bool IsInstanceRunning(Instance i) { lock (_lock) return _running.Contains(i.Id); }
     public DateTime? LastSync { get; private set; }
@@ -76,6 +94,7 @@ public sealed class SyncService : IDisposable
         RebuildWatchers();
         var cfg = Config;
         Log(LogLevel.Info, Loc.T("log.started", SelectedInstances(cfg).Count, cfg.ActiveItems().Count));
+        RefreshDuplicates();
         PurgeTrash();
         Queue(All, 1500, "start");
         _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "InstanceSync worker" };
@@ -120,12 +139,111 @@ public sealed class SyncService : IDisposable
         Loc.I.Language = cfg.Language;
         if (setupChanged)
         {
-            lock (_lock) _space.Clear();
+            lock (_lock) { _space.Clear(); _big.Clear(); }
             Rescan();
             RebuildWatchers();
             Log(LogLevel.Info, Loc.T("log.setupSaved", SelectedInstances(cfg).Count, cfg.ActiveItems().Count));
             Queue(All, 200, "setup");
+            RefreshDuplicates();
         }
+        Changed?.Invoke();
+    }
+
+    /// <summary>The user said yes to the big copy that waits.</summary>
+    public void ApproveBig()
+    {
+        var big = BigWaiting;
+        if (big == null) return;
+        lock (_lock) _big.Clear();
+        Log(LogLevel.Info, Loc.T("log.bigApproved", PathUtil.FormatBytes(big.Bytes)));
+        Queue(All, 0, "bigOk");
+        Changed?.Invoke();
+    }
+
+    // ------------------------------------------------------------------------------------------- double pack versions
+
+    /// <summary>Looks again for instances with several versions of one pack.</summary>
+    public void RefreshDuplicates()
+    {
+        var cfg = Config;
+        var keep = cfg.KeepDuplicates.ToHashSet(StringComparer.Ordinal);
+        List<DupGroup> found;
+        try { found = PackCleanup.Find(SelectedInstances(cfg)).Where(g => !keep.Contains(g.Key)).ToList(); }
+        catch (Exception ex) { Log(LogLevel.Warn, ex.Message); return; }
+        bool changed;
+        lock (_lock)
+        {
+            changed = found.Count != _dups.Count || found.Zip(_dups).Any(p => p.First.Key != p.Second.Key || p.First.Files.Count != p.Second.Files.Count);
+            _dups = found;
+        }
+        if (changed) Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Moves these old pack versions to the tool trash. Only in their own instance: the sync forgets them there,
+    /// so the other instances keep their copies (and the one-version rule does not bring them back).
+    /// </summary>
+    public (int Done, long Bytes, List<string> Errors) RemoveDuplicates(IEnumerable<DupFile> files)
+    {
+        var done = 0;
+        long bytes = 0;
+        var errors = new List<string>();
+        lock (_runLock)
+        {
+            var cfg = Config;
+            var list = files.ToList();
+            using var writer = Journal.Begin("cleanup", FreeSpaces(list.Select(f => f.Instance).DistinctBy(i => i.Id)));
+            foreach (var f in list)
+            {
+                var item = f.Folder == "shaderpacks" ? SyncItemDef.ShaderPacks : SyncItemDef.ResourcePacks;
+                var shown = Path.Combine(f.Folder, f.Name);
+                try
+                {
+                    var e = Trash.Put(f.Path, f.Instance, item.Id, shown, "oldVersion");
+                    var top = PathUtil.RelKey(f.Name);
+                    var stateKey = item.StateKey(item.Paths[0]);
+                    var jop = new JournalOp
+                    {
+                        Type = JournalOpType.Delete, Item = item.Id, StateKey = stateKey, Key = top, Instance = f.Instance.Name,
+                        Path = f.Path, Rel = shown, Size = f.Size, TrashId = e.Id,
+                    };
+                    writer.Add(jop, f.Instance.Id);
+                    // forget it only for this instance (and instances in the same folder)
+                    if (_state.Items.TryGetValue(stateKey, out var st))
+                    {
+                        var phys = PathUtil.PhysicalKey(f.Instance.GameDir);
+                        foreach (var inst in Instances.Where(i => i.Id == f.Instance.Id || PathUtil.PhysicalKey(i.GameDir) == phys))
+                            if (st.Seen.TryGetValue(inst.Id, out var seen))
+                                foreach (var k in seen.Keys.Where(k => k == top || k.StartsWith(top + "/", StringComparison.Ordinal)).ToList())
+                                    seen.Remove(k);
+                    }
+                    done++;
+                    bytes += f.Size;
+                    Log(LogLevel.Success, Loc.T("log.dupRemoved", shown, f.Instance.Name));
+                }
+                catch (Exception ex)
+                {
+                    var text = Loc.T("log.dupFailed", shown, f.Instance.Name, ex.Message);
+                    errors.Add(text);
+                    writer.Note(text, error: true);
+                    Log(LogLevel.Warn, text);
+                }
+            }
+            _state.Save(AppPaths.StateFile);
+            writer.Finish("done", 0, FreeSpaces(list.Select(f => f.Instance).DistinctBy(i => i.Id)));
+        }
+        RefreshDuplicates();
+        Changed?.Invoke();
+        return (done, bytes, errors);
+    }
+
+    /// <summary>"Keep these versions": no banner for this pack in this instance any more.</summary>
+    public void KeepDuplicates(DupGroup g)
+    {
+        var cfg = Config;
+        if (!cfg.KeepDuplicates.Contains(g.Key)) cfg.KeepDuplicates.Add(g.Key);
+        lock (_lock) { _config = cfg; _config.Save(); }
+        RefreshDuplicates();
         Changed?.Invoke();
     }
 
@@ -234,6 +352,7 @@ public sealed class SyncService : IDisposable
             Changed?.Invoke();
             var writer = Journal.Begin(trigger, FreeSpaces(instances));
             var stopped = false;
+            var itemErrors = 0;
             try
             {
                 var ctx = new SyncContext
@@ -248,6 +367,7 @@ public sealed class SyncService : IDisposable
                     Progress = progress,
                     Cancel = _runCts.Token,
                     FreeSpace = Free,
+                    BigLimit = UserTriggers.Contains(trigger) || cfg.ConfirmAboveMb <= 0 ? long.MaxValue : cfg.ConfirmAboveMb * 1024L * 1024L,
                 };
                 for (int i = 0; i < items.Count; i++)
                 {
@@ -262,6 +382,7 @@ public sealed class SyncService : IDisposable
                         var text = Loc.T("log.itemError", ItemSync.ItemName(item), ex.Message);
                         writer.Note(text, error: true);
                         Log(LogLevel.Error, text);
+                        itemErrors++;
                         continue;
                     }
                     foreach (var r in itemResults)
@@ -273,6 +394,8 @@ public sealed class SyncService : IDisposable
                         lock (_lock)
                         {
                             if (r.NoSpace != null) _space[r.StateKey] = r.NoSpace; else _space.Remove(r.StateKey);
+                            if (r.BigWaiting > 0) _big[r.StateKey] = new BigItem(r.BigWaiting, r.BigWaitingFiles, ItemSync.ItemName(r.Item));
+                            else if (!r.Stopped) _big.Remove(r.StateKey);
                             foreach (var id in r.InUse.Keys)
                             {
                                 if (!_waitingItems.TryGetValue(id, out var set)) _waitingItems[id] = set = new(StringComparer.Ordinal);
@@ -294,6 +417,13 @@ public sealed class SyncService : IDisposable
                 Busy = false;
                 Progress = null;
             }
+            var big = BigWaiting;
+            if (big != null && FirstNotice("big|" + big.Bytes))
+                Log(LogLevel.Warn, Loc.T("log.bigWaiting", PathUtil.FormatBytes(big.Bytes), big.Files, string.Join(", ", big.Items)));
+            if (items.Any(i => i.Id is "resourcepacks" or "shaderpacks")) RefreshDuplicates();
+            RunFinished?.Invoke(new RunSummary(trigger, results.Sum(r => r.Copies), results.Sum(r => r.Deletes), results.Sum(r => r.Replaced),
+                results.Sum(r => r.Failed) + itemErrors, results.Sum(r => r.Bytes),
+                results.Where(r => r.Copies + r.Deletes + r.Replaced > 0).Select(r => ItemSync.ItemName(r.Item)).Distinct().ToList(), stopped));
         }
         Changed?.Invoke();
         return results;

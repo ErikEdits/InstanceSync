@@ -69,9 +69,11 @@ public partial class PreviewWindow : Window
             var held = group.Sum(r => r.Held.Sum(h => h.Count));
             var bytes = group.Sum(r => r.Bytes);
             var touched = group.Sum(r => r.Touched);
+            var otherVersion = group.Sum(r => r.OtherVersion);
             var row = new PreviewRowVm { Name = name };
             if (copies > 0) row.Chips.Add(Chip(Loc.T("preview.copy", copies, PathUtil.FormatBytes(bytes)), "Accent"));
             if (touched > 0) row.Chips.Add(Chip(Loc.T("preview.touch", touched), "Faint"));
+            if (otherVersion > 0) row.Chips.Add(Chip(Loc.T("preview.otherVersion", otherVersion), "Faint"));
             if (replaced > 0) row.Chips.Add(Chip(Loc.T("preview.replace", replaced), "Warn"));
             if (deletes > 0) row.Chips.Add(Chip(Loc.T("preview.delete", deletes), "Danger"));
             if (held > 0) row.Chips.Add(Chip(Loc.T("preview.held", held), "Danger"));

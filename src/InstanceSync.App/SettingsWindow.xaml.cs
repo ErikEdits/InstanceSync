@@ -20,6 +20,8 @@ public partial class SettingsWindow : Window
         LangEn.IsChecked = cfg.Language == "en";
         AutostartBox.IsChecked = Autostart.IsEnabled();
         TrashDaysBox.Text = cfg.TrashDays.ToString();
+        ConfirmBigBox.Text = cfg.ConfirmAboveMb.ToString();
+        NotifyBox.IsChecked = cfg.Notify;
         AboutText.Text = Loc.T("settings.about", Ui.Version) + " · github.com/ErikEdits/InstanceSync";
     }
 
@@ -28,6 +30,8 @@ public partial class SettingsWindow : Window
         var cfg = _svc.Config;
         cfg.Language = LangEn.IsChecked == true ? "en" : "de";
         if (int.TryParse(TrashDaysBox.Text.Trim(), out var days)) cfg.TrashDays = Math.Clamp(days, 1, 365);
+        if (int.TryParse(ConfirmBigBox.Text.Trim(), out var mb)) cfg.ConfirmAboveMb = Math.Clamp(mb, 0, 1_000_000);
+        cfg.Notify = NotifyBox.IsChecked == true;
         try { Autostart.Set(AutostartBox.IsChecked == true); }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "InstanceSync", MessageBoxButton.OK, MessageBoxImage.Warning); }
         _svc.ApplyConfig(cfg);

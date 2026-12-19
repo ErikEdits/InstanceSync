@@ -74,6 +74,14 @@ if (args.Length > 1 && args[0] == "--make-demo")
     W(Path.Combine(prism, "instance.cfg"), "name=Survival mit Freunden\n");
     W(Path.Combine(prism, "mmc-pack.json"), "{\"components\":[{\"uid\":\"net.minecraft\",\"version\":\"1.21.11\"},{\"uid\":\"net.fabricmc.fabric-loader\",\"version\":\"0.18.1\"}]}");
     Instance(Path.Combine(prism, "minecraft"), "", 1, 1, 0, 7000);
+    // Several versions of one pack in the same instance (for the clean-up list).
+    var o6 = Path.Combine(mr, "OPSUCHT (6)");
+    W(Path.Combine(o6, "shaderpacks", "LIGHT-Shaders-1.9.0.zip"), new string('l', 3000), 4000);
+    W(Path.Combine(o6, "shaderpacks", "LIGHT-Shaders-1.9.1.zip"), new string('l', 3100), 2000);
+    W(Path.Combine(o6, "shaderpacks", "LIGHT-Shaders-1.9.2.zip"), new string('l', 3200), 300);
+    W(Path.Combine(o6, "config", "iris.properties"), "enableShaders=true\nshaderPack=LIGHT-Shaders-1.9.1.zip\n", 300);
+    W(Path.Combine(mr, "OPSUCHT (10)", "resourcepacks", "Faithful 32x - 1.21.4.zip"), new string('f', 2000), 5000);
+    W(Path.Combine(mr, "OPSUCHT (10)", "resourcepacks", "Faithful 32x - 1.21.5.zip"), new string('f', 2100), 600);
     // A conflict so the trash has something: same schematic name, different content.
     W(Path.Combine(mr, "OPSUCHT (6)", "schematics", "Basis.litematic"), "old base", 400);
     W(Path.Combine(mr, "OPSUCHT (4)", "schematics", "Basis.litematic"), "new base v2", 20);
@@ -725,6 +733,196 @@ Console.WriteLine("\n[13] Undo of server list, settings and worlds");
     svc.Undo([run]);
     var after = Enumerable.Range(0, 2).Select(i => Snapshot(dirs[i])).ToList();
     Check(SameSnapshot(before[0], after[0], "A") && SameSnapshot(before[1], after[1], "B"), "servers.dat, options.txt and worlds are exactly as before");
+}
+
+// =================================================================================================== 14 one version per pack
+Console.WriteLine("\n[14] Only one version of a pack per instance");
+{
+    string? Fam(string n) => PackVersions.Of(n)?.Name;
+    bool SameFam(string a, string b) => Fam(a) != null && Fam(a) == Fam(b);
+    Check(SameFam("LIGHT-Shaders-1.9.1.zip", "LIGHT-Shaders-1.9.2.zip") && Fam("LIGHT-Shaders-1.9.2.zip") == "light shaders", "LIGHT-Shaders 1.9.1 and 1.9.2 are one pack");
+    Check(SameFam("ComplementaryReimagined_r5.5.1.zip", "ComplementaryReimagined_r5.6.zip"), "Complementary r5.5.1 / r5.6");
+    Check(SameFam("BSL_v10.0.zip", "BSL_v8.2.09.zip"), "BSL v10.0 / v8.2.09");
+    Check(SameFam("Bliss_v2.1.2_(Chocapic13_Shaders_edit).zip", "Bliss_v2.1.1_(Chocapic13_Shaders_edit).zip"), "Bliss with a name after the version");
+    Check(SameFam("§6Alya Pack 1.0.1.zip", "Alya Pack 1.0.2.zip.disabled"), "colour codes and .disabled are ignored");
+    Check(SameFam("MakeUp-UltraFast-9.1c.zip", "MakeUp-UltraFast-9.2b.zip"), "letter after the version");
+    Check(!SameFam("TrueLightFX v5.2.zip", "TrueLightFX Lite v5.6.4.zip"), "TrueLightFX and TrueLightFX Lite stay two packs");
+    Check(!SameFam("Faithful 32x - 1.21.5.zip", "Faithful 64x - 1.21.5.zip"), "32x and 64x stay two packs");
+    Check(Fam("Anime Waifu Pack.zip") == null && Fam("Big Pack 0001.zip") == null && Fam("pack0001.zip") == null && Fam("1.21.zip") == null,
+        "names without a version number are always their own pack");
+    Check(PackVersions.Compare([1, 9, 10], [1, 9, 2]) > 0 && PackVersions.Compare([2, 0], [2]) == 0, "1.9.10 is newer than 1.9.2");
+
+    var (_, d) = NewEnv("oneversion");
+    var dirs = Modrinth(d, "A", "B", "C", "D");
+    string P(int i, string rel) => Path.Combine(dirs[i], "shaderpacks", rel);
+    Write(P(0, "LIGHT-Shaders-1.9.1.zip"), "light 1.9.1", t0);
+    Write(P(1, "LIGHT-Shaders-1.9.0.zip"), "light 1.9.0", t0.AddMinutes(9)); // newest file time, but the oldest version
+    Write(P(2, "LIGHT-Shaders-1.9.2.zip"), "light 1.9.2", t0);
+    Write(P(2, "Other-Pack 2.0.zip"), "other", t0);
+    Write(P(2, @"Folder Pack 1.2\shaders\a.fsh"), "folder pack", t0);
+    Directory.CreateDirectory(Path.Combine(dirs[3], "shaderpacks"));
+    var svc = NewService(d, dirs, ["shaderpacks"]);
+    var preview = svc.Preview(svc.Config);
+    Check(preview.Sum(r => r.OtherVersion) == 8 && preview.SelectMany(r => r.Lines).Any(l => l.Contains("LIGHT-Shaders-1.9.0.zip") && l.Contains("LIGHT-Shaders-1.9.1.zip")),
+        $"preview: {preview.Sum(r => r.OtherVersion)} × other version left out, with a line that names both versions");
+    svc.RunNow();
+    string Light(int i) => string.Join(" ", Directory.GetFiles(Path.Combine(dirs[i], "shaderpacks"), "LIGHT*").Select(Path.GetFileName).Order());
+    Console.WriteLine($"         A: {Light(0)} | B: {Light(1)} | C: {Light(2)} | D: {Light(3)}");
+    Check(Light(0) == "LIGHT-Shaders-1.9.1.zip" && Light(1) == "LIGHT-Shaders-1.9.0.zip" && Light(2) == "LIGHT-Shaders-1.9.2.zip",
+        "every instance keeps its own version, no second one is added");
+    Check(Light(3) == "LIGHT-Shaders-1.9.2.zip", "an instance without the pack gets only the newest version (1.9.2, not the newer file 1.9.0)");
+    Check(Enumerable.Range(0, 4).All(i => File.Exists(P(i, "Other-Pack 2.0.zip")) && File.Exists(P(i, @"Folder Pack 1.2\shaders\a.fsh"))),
+        "other packs (and pack folders) are copied as usual");
+    Check(svc.RunNow().All(x => !x.HasChanges) && svc.Trash.Entries.Count == 0, "next run: nothing to do, nothing deleted");
+
+    // A updates its pack: 1.9.1 goes, 1.9.3 comes. The others keep their own version.
+    File.Delete(P(0, "LIGHT-Shaders-1.9.1.zip"));
+    Write(P(0, "LIGHT-Shaders-1.9.3.zip"), "light 1.9.3", t0.AddMinutes(20));
+    svc.RunNow();
+    Check(Light(0) == "LIGHT-Shaders-1.9.3.zip" && Light(1) == "LIGHT-Shaders-1.9.0.zip" && Light(2) == "LIGHT-Shaders-1.9.2.zip" && Light(3) == "LIGHT-Shaders-1.9.2.zip",
+        "a new version in one instance does not pile up in the others");
+    Check(svc.Trash.Entries.Count == 0, "nothing went to the trash");
+
+    // C removes its pack: the copy in D goes too (normal deletion), then both get the newest one that is left.
+    File.Delete(P(2, "LIGHT-Shaders-1.9.2.zip"));
+    svc.RunNow();
+    Console.WriteLine($"         after C removed 1.9.2 → A: {Light(0)} | B: {Light(1)} | C: {Light(2)} | D: {Light(3)}");
+    Check(Light(2) == "LIGHT-Shaders-1.9.3.zip" && Light(3) == "LIGHT-Shaders-1.9.3.zip" && Light(1) == "LIGHT-Shaders-1.9.0.zip",
+        "an instance that lost its version gets the newest one that is left");
+    Check(svc.RunNow().All(x => !x.HasChanges), "then everything is stable");
+}
+
+// =================================================================================================== 15 big syncs wait for an OK
+Console.WriteLine("\n[15] Big background syncs wait for an OK");
+{
+    var (_, d) = NewEnv("bigsync");
+    var dirs = Modrinth(d, "A", "B", "C");
+    var big = new string('x', 700 * 1024);
+    for (int i = 0; i < 3; i++) Write(Path.Combine(dirs[0], "resourcepacks", $"Huge {i}.zip"), big, t0);
+    Write(Path.Combine(dirs[0], "schematics", "small.litematic"), "small", t0);
+    var svc = NewService(d, dirs, ["schematics", "resourcepacks"], c => c.ConfirmAboveMb = 1);
+    var summaries = new List<RunSummary>();
+    svc.RunFinished += summaries.Add;
+    svc.RunNow(null, "change");
+    Check(File.Exists(Path.Combine(dirs[1], "schematics", "small.litematic")), "a small item is synced in the background as usual");
+    Check(!Directory.Exists(Path.Combine(dirs[1], "resourcepacks")) && !Directory.Exists(Path.Combine(dirs[2], "resourcepacks")), "the big item is not copied without an OK");
+    var wait = svc.BigWaiting;
+    Check(wait != null && wait.Files == 6 && wait.Bytes == 6L * big.Length && wait.Items.Count == 1, $"it waits: {wait?.Files} files, {PathUtil.FormatBytes(wait?.Bytes ?? 0)}");
+    Check(svc.RecentLog.Count(e => e.Text.Contains(PathUtil.FormatBytes(wait?.Bytes ?? 0))) == 1, "one log line about it");
+    svc.RunNow(null, "periodic");
+    Check(svc.BigWaiting != null && !Directory.Exists(Path.Combine(dirs[1], "resourcepacks")), "still waiting after the next background run");
+    Check(svc.RecentLog.Count(e => e.Text.Contains(PathUtil.FormatBytes(wait?.Bytes ?? 0))) == 1, "and the message is not repeated");
+    Check(svc.Preview(svc.Config).Sum(r => r.Copies) == 6, "the preview shows what waits");
+    svc.ApproveBig();
+    Check(svc.BigWaiting == null, "OK given: nothing waits any more");
+    svc.RunNow(null, "bigOk");
+    Check(Enumerable.Range(1, 2).All(i => Directory.GetFiles(Path.Combine(dirs[i], "resourcepacks")).Length == 3), "after the OK all packs are copied");
+    Check(svc.Journal.Runs.Any(r => r.Trigger == "bigOk" && r.Copies == 6), "the run shows up as \"big sync confirmed\"");
+    Check(summaries.Count == 3 && summaries[0].Copies == 2 && summaries[2].Copies == 6 && summaries[2].Items.Count == 1, "every run reports what it changed (for notifications)");
+
+    // the button "sync now" and "apply" copy without asking; 0 = never ask
+    for (int i = 0; i < 3; i++) Write(Path.Combine(dirs[0], "resourcepacks", $"Huge2 {i}.zip"), big, t0);
+    svc.RunNow();
+    Check(svc.BigWaiting == null && File.Exists(Path.Combine(dirs[2], "resourcepacks", "Huge2 2.zip")), "\"Sync now\" does not ask");
+    var c2 = svc.Config;
+    c2.ConfirmAboveMb = 0;
+    svc.ApplyConfig(c2);
+    for (int i = 0; i < 3; i++) Write(Path.Combine(dirs[0], "resourcepacks", $"Huge3 {i}.zip"), big, t0);
+    svc.RunNow(null, "change");
+    Check(svc.BigWaiting == null && File.Exists(Path.Combine(dirs[2], "resourcepacks", "Huge3 2.zip")), "with 0 MB it never asks");
+}
+
+// =================================================================================================== 16 double pack versions
+Console.WriteLine("\n[16] Clean up double pack versions");
+{
+    var (_, d) = NewEnv("dups");
+    var dirs = Modrinth(d, "A", "B", "C");
+    string S(int i, string n) => Path.Combine(dirs[i], "shaderpacks", n);
+    string R(int i, string n) => Path.Combine(dirs[i], "resourcepacks", n);
+    // like before the one-version rule: every instance got every version
+    foreach (var i in new[] { 0, 1 })
+    {
+        Write(S(i, "LIGHT-Shaders-1.9.0.zip"), "light 1.9.0", t0);
+        Write(S(i, "LIGHT-Shaders-1.9.1.zip"), "light 1.9.1", t0.AddMinutes(1));
+        Write(S(i, "LIGHT-Shaders-1.9.2.zip"), "light 1.9.2", t0.AddMinutes(2));
+    }
+    Write(S(2, "LIGHT-Shaders-1.9.0.zip"), "light 1.9.0", t0);
+    Write(Path.Combine(dirs[1], "config", "iris.properties"), "enableShaders=true\nshaderPack=LIGHT-Shaders-1.9.1.zip\n", t0);
+    Write(R(0, "Faithful 32x - 1.21.4.zip"), "f4", t0);
+    Write(R(0, "Faithful 32x - 1.21.5.zip"), "f5", t0.AddMinutes(1));
+    Write(R(0, "Faithful 64x - 1.21.5.zip"), "f64", t0);
+    Write(Path.Combine(dirs[0], "options.txt"), "version:4671\nresourcePacks:[\"vanilla\",\"file/Faithful 32x - 1.21.4.zip\"]\n", t0);
+    Directory.CreateDirectory(Path.Combine(dirs[0], "shaderpacks", "Folder Pack 2.0", "shaders"));
+    Write(Path.Combine(dirs[0], "shaderpacks", "Folder Pack 2.0", "shaders", "a.fsh"), "folder 2.0", t0);
+    Write(Path.Combine(dirs[0], "shaderpacks", "Folder Pack 2.1", "shaders", "a.fsh"), "folder 2.1", t0.AddMinutes(3));
+
+    var svc = NewService(d, dirs, ["shaderpacks", "resourcepacks"]);
+    svc.RunNow();
+    Check(File.Exists(S(2, "LIGHT-Shaders-1.9.0.zip")) && !File.Exists(S(2, "LIGHT-Shaders-1.9.2.zip")), "C keeps its only version and gets no other one");
+    svc.RefreshDuplicates();
+    var groups = svc.Duplicates;
+    Console.WriteLine("         " + string.Join(" | ", groups.Select(g => $"{g.Instance.Name}/{g.Folder}: " + string.Join(", ", g.Files.Select(f => f.Name + (f.Keep ? "*" : ""))))));
+    var a = groups.FirstOrDefault(g => g.Instance.Name == "A" && g.Folder == "shaderpacks" && g.Pack == "light shaders");
+    var b = groups.FirstOrDefault(g => g.Instance.Name == "B" && g.Folder == "shaderpacks");
+    var af = groups.FirstOrDefault(g => g.Instance.Name == "A" && g.Folder == "resourcepacks");
+    var folderPack = groups.FirstOrDefault(g => g.Instance.Name == "A" && g.Pack == "folder pack");
+    Check(groups.Count == 4 && groups.All(g => g.Instance.Name != "C"), "found: A (LIGHT, Faithful 32x, folder pack) and B (LIGHT), not C");
+    Check(a != null && a.Files.Count(f => f.Keep) == 1 && a.Files.Single(f => f.Keep).Name == "LIGHT-Shaders-1.9.2.zip", "nothing active: the newest version stays");
+    Check(b != null && b.Files.Single(f => f.Keep).Name == "LIGHT-Shaders-1.9.1.zip" && b.Files.Single(f => f.Keep).Active, "the shader set in iris.properties stays");
+    Check(af != null && af.Files.Count == 2 && af.Files.Single(f => f.Keep).Name == "Faithful 32x - 1.21.4.zip", "the resource pack switched on in options.txt stays, 64x is no version of it");
+    Check(folderPack != null && folderPack.Files.Single(f => f.Keep).Name == "Folder Pack 2.1" && folderPack.Files.All(f => f.IsDirectory), "pack folders are found too");
+
+    var res = svc.RemoveDuplicates(groups.SelectMany(g => g.Files).Where(f => !f.Keep));
+    Check(res.Done == 6 && res.Errors.Count == 0, $"6 old versions moved to the trash ({PathUtil.FormatBytes(res.Bytes)})");
+    string Light(int i) => string.Join(" ", Directory.GetFiles(Path.Combine(dirs[i], "shaderpacks"), "LIGHT*").Select(Path.GetFileName).Order());
+    Check(Light(0) == "LIGHT-Shaders-1.9.2.zip" && Light(1) == "LIGHT-Shaders-1.9.1.zip" && Light(2) == "LIGHT-Shaders-1.9.0.zip", "each instance keeps one version");
+    Check(svc.Trash.Entries.Count(e => e.Reason == "oldVersion") == 6 && svc.Duplicates.Count == 0, "they are in the trash, the list is empty");
+    Check(svc.Journal.Runs.Any(r => r.Trigger == "cleanup" && r.Deleted == 6 && r.CanUndo), "the clean-up is in the history and can be undone");
+    var after = svc.RunNow();
+    Check(after.All(r => !r.HasChanges), "next sync: the removed versions are not deleted elsewhere and do not come back");
+    Check(Light(2) == "LIGHT-Shaders-1.9.0.zip" && File.Exists(Path.Combine(dirs[0], "shaderpacks", "Folder Pack 2.1", "shaders", "a.fsh")), "C still has 1.9.0, the folder pack stays");
+
+    // undo the clean-up: the old versions come back, nothing else changes
+    var undo = svc.Undo(svc.Journal.Runs.Where(r => r.Trigger == "cleanup"));
+    Check(undo.Restored == 6 && File.Exists(S(0, "LIGHT-Shaders-1.9.0.zip")) && Directory.Exists(Path.Combine(dirs[0], "shaderpacks", "Folder Pack 2.0")), "undo brings the old versions back");
+    svc.SetPaused(false);
+    var again = svc.RunNow();
+    Check(again.All(r => r.Copies == 0 && r.Deletes == 0) && Light(2) == "LIGHT-Shaders-1.9.0.zip", "and the sync does not spread them");
+    svc.RefreshDuplicates();
+    var keepGroup = svc.Duplicates.First(g => g.Instance.Name == "B");
+    svc.KeepDuplicates(keepGroup);
+    Check(svc.Duplicates.All(g => g.Key != keepGroup.Key) && svc.Config.KeepDuplicates.Contains(keepGroup.Key), "\"keep all\" hides that pack for good");
+}
+
+// =================================================================================================== 17 notifications
+Console.WriteLine("\n[17] Windows notifications");
+{
+    var (_, d) = NewEnv("notify");
+    var dirs = Modrinth(d, "A", "B");
+    var svc = NewService(d, dirs, ["schematics"]);
+    var shown = new List<(string Title, string Text, bool Warn)>();
+    var active = false;
+    var n = new Notifier(() => svc.Config, (t, x, w) => shown.Add((t, x, w)), () => active);
+    Check(!n.Add(new RunSummary("change", 0, 0, 0, 0, 0, [], false)), "a run without changes brings no message");
+    n.Add(new RunSummary("change", 2, 0, 0, 0, 2048, ["Schematics"], false));
+    n.Add(new RunSummary("change", 1, 1, 1, 0, 1024, ["Schematics", "Resource packs"], false));
+    n.Flush();
+    Console.WriteLine("         " + string.Join(" / ", shown.Select(s => s.Title + ": " + s.Text.Replace("\n", " | "))));
+    Check(shown.Count == 1 && shown[0].Text.Contains("3 ") && shown[0].Text.Contains("Schematics, Resource packs") && !shown[0].Warn, "runs close together become one message");
+    active = true;
+    n.Add(new RunSummary("manual", 1, 0, 0, 0, 10, ["Schematics"], false));
+    n.Flush();
+    Check(shown.Count == 1, "no message while the window is open in front");
+    n.Add(new RunSummary("change", 0, 0, 0, 2, 0, [], false));
+    n.Flush();
+    Check(shown.Count == 2 && shown[1].Warn, "errors always get a message");
+    var c = svc.Config;
+    c.Notify = false;
+    svc.ApplyConfig(c);
+    active = false;
+    n.Add(new RunSummary("change", 5, 0, 0, 1, 10, ["Schematics"], false));
+    n.Flush();
+    Check(shown.Count == 2, "switched off: no messages at all");
 }
 
 // =================================================================================================== 8 small helpers

@@ -197,7 +197,10 @@ public sealed class BannerVm
     public required Brush Soft { get; init; }
     public required Brush Strong { get; init; }
     public Visibility PrimaryVisibility => PrimaryText == null ? Visibility.Collapsed : Visibility.Visible;
-    public Visibility SecondaryVisibility => SecondaryText == null ? Visibility.Collapsed : Visibility.Visible;
+    /// <summary>Show the second button in the accent colour instead of red.</summary>
+    public bool SecondaryAccent { get; init; }
+    public Visibility SecondaryVisibility => SecondaryText == null || SecondaryAccent ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility SecondaryAccentVisibility => SecondaryText != null && SecondaryAccent ? Visibility.Visible : Visibility.Collapsed;
 }
 
 public sealed class LogVm
@@ -320,6 +323,12 @@ public sealed class MainVm : Vm
     public Brush StatusSoft { get => _statusSoft; private set => Set(ref _statusSoft, value); }
     public string LastSyncText { get => _lastSyncText; private set => Set(ref _lastSyncText, value); }
     public string PauseText { get => _pauseText; private set => Set(ref _pauseText, value); }
+    string _dupsText = Loc.T("btn.dups");
+    public string DupsText { get => _dupsText; private set => Set(ref _dupsText, value); }
+    /// <summary>Set by the window: opens the double-version list.</summary>
+    public Action? ShowDuplicates { get; init; }
+    /// <summary>Set by the window: preview of the big copy that waits.</summary>
+    public Action? PreviewBig { get; init; }
 
     // ---- protocol
     public bool ShowRuns
@@ -498,6 +507,32 @@ public sealed class MainVm : Vm
         }
         foreach (var text in _svc.SpaceProblems)
             Banners.Add(new BannerVm { Text = text, Soft = Ui.Res<Brush>("DangerSoft"), Strong = Ui.Res<Brush>("Danger") });
+        if (_svc.BigWaiting is { } big)
+            Banners.Add(new BannerVm
+            {
+                Text = Loc.T("banner.big", PathUtil.FormatBytes(big.Bytes), big.Files, string.Join(", ", big.Items)),
+                PrimaryText = Loc.T("banner.bigPreview"),
+                Primary = () => PreviewBig?.Invoke(),
+                SecondaryText = Loc.T("banner.bigOk"),
+                Secondary = _svc.ApproveBig,
+                SecondaryAccent = true,
+                Soft = Ui.Res<Brush>("WarnSoft"),
+                Strong = Ui.Res<Brush>("Warn"),
+            });
+        var dups = _svc.Duplicates;
+        DupsText = dups.Count == 0 ? Loc.T("btn.dups") : $"{Loc.T("btn.dups")} ({dups.Sum(g => g.Files.Count(f => !f.Keep))})";
+        if (dups.Count > 0)
+        {
+            var old = dups.SelectMany(g => g.Files).Where(f => !f.Keep).ToList();
+            Banners.Add(new BannerVm
+            {
+                Text = Loc.T("banner.dups", dups.Select(g => g.Instance.Id).Distinct().Count(), old.Count, PathUtil.FormatBytes(old.Sum(f => f.Size))),
+                PrimaryText = Loc.T("banner.dupsShow"),
+                Primary = () => ShowDuplicates?.Invoke(),
+                Soft = Ui.Res<Brush>("InfoSoft"),
+                Strong = Ui.Res<Brush>("Info"),
+            });
+        }
         if (_saved.Paused)
             Banners.Add(new BannerVm
             {

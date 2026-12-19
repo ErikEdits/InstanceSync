@@ -23,7 +23,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         Ui.UseDarkTitleBar(this);
         _svc = svc;
-        _vm = new MainVm(svc);
+        _vm = new MainVm(svc) { ShowDuplicates = ShowDuplicates, PreviewBig = PreviewBig };
         DataContext = _vm;
         svc.Logged += e => Dispatcher.BeginInvoke(() => _vm.AddLog(e));
         svc.Changed += () => Dispatcher.BeginInvoke(_vm.OnServiceChanged);
@@ -36,6 +36,20 @@ public partial class MainWindow : Window
 
     void Trash_Click(object sender, RoutedEventArgs e) => new TrashWindow(_svc) { Owner = this }.ShowDialog();
 
+    void Dups_Click(object sender, RoutedEventArgs e) => ShowDuplicates();
+
+    void ShowDuplicates()
+    {
+        new DuplicatesWindow(_svc) { Owner = this }.ShowDialog();
+        _vm.UpdateBanners();
+    }
+
+    /// <summary>The big copy that waits: show what it would do, "Apply" lets it run.</summary>
+    void PreviewBig()
+    {
+        if (new PreviewWindow(_svc, _svc.Config) { Owner = this }.ShowDialog() == true) _svc.ApproveBig();
+    }
+
     void Settings_Click(object sender, RoutedEventArgs e)
     {
         var draft = _vm.BuildDraft();
@@ -43,6 +57,8 @@ public partial class MainWindow : Window
         {
             draft.Language = _svc.Config.Language;
             draft.TrashDays = _svc.Config.TrashDays;
+            draft.ConfirmAboveMb = _svc.Config.ConfirmAboveMb;
+            draft.Notify = _svc.Config.Notify;
             _vm.Reload(draft, clearSummaries: true);
         }
     }

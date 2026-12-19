@@ -27,6 +27,7 @@
                     <Border Style="{StaticResource VLine}" Margin="12,2,6,2" />
                     <Button Style="{StaticResource PrimaryBtn}" Content="{Binding [btn.syncNow], Source={x:Static core:Loc.I}}" Click="SyncNow_Click" />
                     <Button Content="{Binding PauseText}" Click="Pause_Click" />
+                    <Button Content="{Binding DupsText}" Click="Dups_Click" />
                     <Button Content="{Binding [btn.trash], Source={x:Static core:Loc.I}}" Click="Trash_Click" />
                     <Button Content="{Binding [btn.settings], Source={x:Static core:Loc.I}}" Click="Settings_Click" />
                 </StackPanel>
@@ -48,6 +49,7 @@
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,12,0">
                                 <Button Content="{Binding PrimaryText}" Visibility="{Binding PrimaryVisibility}" Click="BannerPrimary_Click" Tag="{Binding}" />
                                 <Button Content="{Binding SecondaryText}" Visibility="{Binding SecondaryVisibility}" Click="BannerSecondary_Click" Tag="{Binding}" Style="{StaticResource DangerBtn}" />
+                                <Button Content="{Binding SecondaryText}" Visibility="{Binding SecondaryAccentVisibility}" Click="BannerSecondary_Click" Tag="{Binding}" Style="{StaticResource PrimaryBtn}" />
                             </StackPanel>
                             <TextBlock Text="{Binding Text}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="10,7,0,7" />
                         </DockPanel>
