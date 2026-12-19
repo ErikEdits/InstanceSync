@@ -1,0 +1,92 @@
+<Window x:Class="InstanceSync.App.TrashWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:core="clr-namespace:InstanceSync.Core;assembly=InstanceSync.Core"
+        Title="{Binding [trash.title], Source={x:Static core:Loc.I}}" Width="980" Height="600" MinWidth="700" MinHeight="380"
+        Background="{StaticResource Bg}" Foreground="{StaticResource Text}" FontFamily="Segoe UI" FontSize="13"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Icon="pack://application:,,,/app.ico"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <DockPanel Margin="0,0,0,12">
+            <Button DockPanel.Dock="Right" Style="{StaticResource GhostBtn}" Content="{Binding [trash.openFolder], Source={x:Static core:Loc.I}}" Click="OpenFolder_Click" />
+            <StackPanel>
+                <TextBlock Text="{Binding [trash.title], Source={x:Static core:Loc.I}}" FontSize="17" FontWeight="SemiBold" />
+                <TextBlock x:Name="InfoText" Foreground="{StaticResource Sub}" Margin="0,2,0,0" />
+            </StackPanel>
+        </DockPanel>
+
+        <Border Grid.Row="1" Style="{StaticResource CardBorder}">
+            <DockPanel>
+                <Grid DockPanel.Dock="Top" Margin="14,10,22,6" TextElement.Foreground="{StaticResource Faint}" TextElement.FontSize="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="30" />
+                        <ColumnDefinition Width="120" />
+                        <ColumnDefinition Width="150" />
+                        <ColumnDefinition Width="120" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="160" />
+                        <ColumnDefinition Width="70" />
+                    </Grid.ColumnDefinitions>
+                    <CheckBox x:Name="AllBox" Click="All_Click" />
+                    <TextBlock Grid.Column="1" Text="{Binding [trash.colDate], Source={x:Static core:Loc.I}}" />
+                    <TextBlock Grid.Column="2" Text="{Binding [trash.colInstance], Source={x:Static core:Loc.I}}" />
+                    <TextBlock Grid.Column="3" Text="{Binding [trash.colItem], Source={x:Static core:Loc.I}}" />
+                    <TextBlock Grid.Column="4" Text="{Binding [trash.colPath], Source={x:Static core:Loc.I}}" />
+                    <TextBlock Grid.Column="5" Text="{Binding [trash.colReason], Source={x:Static core:Loc.I}}" />
+                    <TextBlock Grid.Column="6" Text="{Binding [trash.colSize], Source={x:Static core:Loc.I}}" HorizontalAlignment="Right" />
+                </Grid>
+                <Grid>
+                    <TextBlock x:Name="EmptyText" Text="{Binding [trash.isEmpty], Source={x:Static core:Loc.I}}" Foreground="{StaticResource Sub}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="6,0,8,8">
+                        <ItemsControl x:Name="List">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="row" Background="Transparent" CornerRadius="6" Padding="8,5">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="30" />
+                                                <ColumnDefinition Width="120" />
+                                                <ColumnDefinition Width="150" />
+                                                <ColumnDefinition Width="120" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="160" />
+                                                <ColumnDefinition Width="70" />
+                                            </Grid.ColumnDefinitions>
+                                            <CheckBox IsChecked="{Binding Checked}" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Date}" Foreground="{StaticResource Sub}" />
+                                            <TextBlock Grid.Column="2" Text="{Binding Instance}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                                            <TextBlock Grid.Column="3" Text="{Binding Item}" Foreground="{StaticResource Sub}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                                            <TextBlock Grid.Column="4" Text="{Binding Path}" TextTrimming="CharacterEllipsis" ToolTip="{Binding FullPath}" Margin="0,0,8,0" />
+                                            <TextBlock Grid.Column="5" Text="{Binding Reason}" Foreground="{StaticResource Sub}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Column="6" Text="{Binding Size}" Foreground="{StaticResource Sub}" HorizontalAlignment="Right" />
+                                        </Grid>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <Trigger SourceName="row" Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="row" Property="Background" Value="{StaticResource CardHover}" />
+                                        </Trigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Grid>
+            </DockPanel>
+        </Border>
+
+        <DockPanel Grid.Row="2" Margin="0,14,0,0">
+            <Button DockPanel.Dock="Left" Style="{StaticResource DangerBtn}" Margin="0" Content="{Binding [trash.empty], Source={x:Static core:Loc.I}}" Click="Empty_Click" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Style="{StaticResource DangerBtn}" Content="{Binding [trash.deleteForever], Source={x:Static core:Loc.I}}" Click="Delete_Click" />
+                <Button Style="{StaticResource PrimaryBtn}" Content="{Binding [trash.restore], Source={x:Static core:Loc.I}}" Click="Restore_Click" Margin="8,0,0,0" />
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

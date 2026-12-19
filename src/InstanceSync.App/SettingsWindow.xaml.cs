@@ -1,0 +1,41 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using InstanceSync.Core;
+
+namespace InstanceSync.App;
+
+public partial class SettingsWindow : Window
+{
+    readonly SyncService _svc;
+
+    public SettingsWindow(SyncService svc)
+    {
+        InitializeComponent();
+        _svc = svc;
+        var cfg = svc.Config;
+        LangDe.IsChecked = cfg.Language != "en";
+        LangEn.IsChecked = cfg.Language == "en";
+        AutostartBox.IsChecked = Autostart.IsEnabled();
+        TrashDaysBox.Text = cfg.TrashDays.ToString();
+        AboutText.Text = Loc.T("settings.about", Ui.Version) + " · github.com/ErikEdits/InstanceSync";
+    }
+
+    void Save_Click(object sender, RoutedEventArgs e)
+    {
+        var cfg = _svc.Config;
+        cfg.Language = LangEn.IsChecked == true ? "en" : "de";
+        if (int.TryParse(TrashDaysBox.Text.Trim(), out var days)) cfg.TrashDays = Math.Clamp(days, 1, 365);
+        try { Autostart.Set(AutostartBox.IsChecked == true); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "InstanceSync", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        _svc.ApplyConfig(cfg);
+        DialogResult = true;
+    }
+
+    void OpenData_Click(object sender, RoutedEventArgs e)
+    {
+        Directory.CreateDirectory(AppPaths.Home);
+        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{AppPaths.Home}\"") { UseShellExecute = true });
+    }
+}

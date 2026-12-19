@@ -14,6 +14,83 @@ if (args.Length > 0 && args[0] == "--scan-real")
     return 0;
 }
 
+if (args.Length > 1 && args[0] == "--make-demo")
+{
+    // Builds a fake PC with several launchers for UI checks. Use with INSTANCESYNC_FAKE_ROOT=<dir>\pc, INSTANCESYNC_HOME=<dir>\home.
+    var root = Path.GetFullPath(args[1]);
+    if (Directory.Exists(root)) Directory.Delete(root, true);
+    var pc = Path.Combine(root, "pc");
+    var home = Path.Combine(root, "home");
+    Environment.SetEnvironmentVariable("INSTANCESYNC_FAKE_ROOT", pc);
+    Environment.SetEnvironmentVariable("INSTANCESYNC_HOME", home);
+    AppPaths.OverrideHome(home);
+    var dd = SystemDirs.FromFakeRoot(pc);
+    var now = DateTime.UtcNow;
+    void W(string path, string content, int minutesAgo = 600)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, content);
+        File.SetLastWriteTimeUtc(path, now.AddMinutes(-minutesAgo));
+    }
+    void Servers(string dir, int minutesAgo, params (string Name, string Ip)[] list)
+    {
+        var l = new NbtList(NbtType.Compound);
+        foreach (var (n, ip) in list) { var c = new NbtCompound(); c["ip"] = NbtValue.Str(ip); c["name"] = NbtValue.Str(n); l.Items.Add(c); }
+        var r = new NbtCompound(); r["servers"] = l;
+        Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, "servers.dat"), NbtIO.Write(r));
+        File.SetLastWriteTimeUtc(Path.Combine(dir, "servers.dat"), now.AddMinutes(-minutesAgo));
+    }
+    void Instance(string dir, string log, int schem, int worlds, int packs, int minutesAgo, params string[] extras)
+    {
+        W(Path.Combine(dir, "options.txt"), "version:4671\nfov:0.5\nrenderDistance:12\nkey_key.jump:key.keyboard.space\n", minutesAgo);
+        if (log.Length > 0) W(Path.Combine(dir, "logs", "latest.log"), log + "\n");
+        for (int i = 0; i < schem; i++) W(Path.Combine(dir, "schematics", $"build_{minutesAgo}_{i}.litematic"), new string('s', 200 + i), minutesAgo + i);
+        for (int i = 0; i < worlds; i++)
+        {
+            W(Path.Combine(dir, "saves", $"World {minutesAgo}-{i}", "level.dat"), "lvl", minutesAgo);
+            W(Path.Combine(dir, "saves", $"World {minutesAgo}-{i}", "region", "r.0.0.mca"), new string('r', 4000), minutesAgo);
+        }
+        for (int i = 0; i < packs; i++) W(Path.Combine(dir, "resourcepacks", $"Pack{i}.zip"), new string('p', 1000), minutesAgo);
+        foreach (var x in extras) W(Path.Combine(dir, x, "data.json"), "{}", minutesAgo);
+    }
+    string Fab(string v) => $"[12:00:00] [main/INFO]: Loading Minecraft {v} with Fabric Loader 0.18.1";
+    var mc = Path.Combine(dd.AppData, ".minecraft");
+    Instance(mc, "", 3, 2, 4, 900, "axiom");
+    Servers(mc, 900, ("OPSUCHT", "opsucht.net"), ("Hypixel", "mc.hypixel.net"));
+    W(Path.Combine(dd.AppData, "LabyMod", "instances.json"), "{\"instances\":[{\"uid\":\"a\",\"name\":\"Default\",\"separateGameDirectory\":false},{\"uid\":\"b\",\"name\":\"OPSUCHT\",\"separateGameDirectory\":false}]}");
+    var mr = Path.Combine(dd.AppData, "ModrinthApp", "profiles");
+    Instance(Path.Combine(mr, "OPSUCHT (4)"), Fab("1.21.11"), 4, 3, 10, 30, "axiom", "replay_recordings");
+    Servers(Path.Combine(mr, "OPSUCHT (4)"), 30, ("OPSUCHT", "opsucht.net"), ("Test-Server", "localhost"), ("Freunde", "play.example.org"));
+    Instance(Path.Combine(mr, "OPSUCHT (6)"), Fab("1.21.11"), 27, 2, 6, 300);
+    Servers(Path.Combine(mr, "OPSUCHT (6)"), 300, ("OPSUCHT", "opsucht.net"));
+    Instance(Path.Combine(mr, "OPSUCHT (10)"), Fab("26.3"), 41, 1, 12, 120, "replay_recordings");
+    Instance(Path.Combine(mr, "All Of Create"), "[main/INFO]: ModLauncher running: args [--fml.mcVersion, 1.21.1, --fml.neoForgeVersion, 21.1.77]", 0, 1, 0, 2000, "kubejs");
+    Instance(Path.Combine(dd.AppData, "norisk", "NoRiskClientV3", "data", "profiles", "mc pack"), Fab("1.21.11"), 2, 0, 1, 5000);
+    var cfi = Path.Combine(pc, "curseforge", "minecraft", "Instances", "Create Above and Beyond");
+    Instance(cfi, "", 5, 1, 2, 9000, "kubejs");
+    W(Path.Combine(cfi, "minecraftinstance.json"), "{\"name\":\"Create: Above and Beyond\",\"gameVersion\":\"1.16.5\",\"baseModLoader\":{\"name\":\"forge-36.2.39\"}}");
+    var prism = Path.Combine(dd.AppData, "PrismLauncher", "instances", "Survival");
+    W(Path.Combine(prism, "instance.cfg"), "name=Survival mit Freunden\n");
+    W(Path.Combine(prism, "mmc-pack.json"), "{\"components\":[{\"uid\":\"net.minecraft\",\"version\":\"1.21.11\"},{\"uid\":\"net.fabricmc.fabric-loader\",\"version\":\"0.18.1\"}]}");
+    Instance(Path.Combine(prism, "minecraft"), "", 1, 1, 0, 7000);
+    // A conflict so the trash has something: same schematic name, different content.
+    W(Path.Combine(mr, "OPSUCHT (6)", "schematics", "Basis.litematic"), "old base", 400);
+    W(Path.Combine(mr, "OPSUCHT (4)", "schematics", "Basis.litematic"), "new base v2", 20);
+
+    var sel = new[] { mc, Path.Combine(mr, "OPSUCHT (4)"), Path.Combine(mr, "OPSUCHT (6)"), Path.Combine(mr, "OPSUCHT (10)") };
+    var cfg0 = new AppConfig { SelectedInstances = sel.Select(PathUtil.Key).ToList(), EnabledItems = ["schematics", "servers", "options", "worlds"] };
+    if (args.Contains("--en")) cfg0.Language = "en";
+    Directory.CreateDirectory(home);
+    cfg0.Save();
+    var demo = new SyncService(cfg0) { RunningOverride = () => new HashSet<string>(), UseLogFallback = false };
+    demo.Rescan();
+    demo.RunNow(["schematics", "servers"]);
+    // Leave worlds and options for the preview: write the config but keep the state from the first run.
+    Console.WriteLine("demo ready: " + root);
+    return 0;
+}
+
 var baseDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "instancesync-selftest");
 if (Directory.Exists(baseDir))
 {

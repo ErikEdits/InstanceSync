@@ -202,6 +202,10 @@ public sealed class Loc : INotifyPropertyChanged
 
         ["lang.de"] = "Deutsch",
         ["lang.en"] = "English",
+        ["sum.schematics"] = "{0} Schematics",
+        ["sum.servers"] = "{0} Server",
+        ["sum.worlds"] = "{0} Welten",
+        ["sum.packs"] = "{0} Resourcepacks",
         ["launcher.custom"] = "Eigene Ordner",
         ["launcher.isolated"] = "Isolierte Versionen (HMCL, TLauncher …)",
     };
@@ -364,6 +368,10 @@ public sealed class Loc : INotifyPropertyChanged
 
         ["lang.de"] = "Deutsch",
         ["lang.en"] = "English",
+        ["sum.schematics"] = "{0} schematics",
+        ["sum.servers"] = "{0} servers",
+        ["sum.worlds"] = "{0} worlds",
+        ["sum.packs"] = "{0} resource packs",
         ["launcher.custom"] = "Own folders",
         ["launcher.isolated"] = "Isolated versions (HMCL, TLauncher …)",
     };
