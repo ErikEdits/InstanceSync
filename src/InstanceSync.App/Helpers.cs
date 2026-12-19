@@ -59,4 +59,23 @@ public static class Ui
 
     public static string Version =>
         typeof(Ui).Assembly.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "1.0.0";
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    /// <summary>Gives this window a dark title bar (Windows 10 2004+ / 11). Only affects this window.</summary>
+    public static void UseDarkTitleBar(Window w)
+    {
+        w.SourceInitialized += (_, _) =>
+        {
+            try
+            {
+                var hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+                int on = 1;
+                if (DwmSetWindowAttribute(hwnd, 20, ref on, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(hwnd, 19, ref on, sizeof(int)); // older Windows 10 builds
+            }
+            catch { /* cosmetic only */ }
+        };
+    }
 }

@@ -37,6 +37,7 @@ public partial class TrashWindow : Window
     public TrashWindow(SyncService svc)
     {
         InitializeComponent();
+        Ui.UseDarkTitleBar(this);
         _svc = svc;
         Load();
     }

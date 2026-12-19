@@ -5,8 +5,8 @@
         Title="{Binding [preview.title], Source={x:Static core:Loc.I}}" Width="760" Height="600" MinWidth="560" MinHeight="420"
         Background="{StaticResource Bg}" Foreground="{StaticResource Text}" FontFamily="Segoe UI" FontSize="13"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Icon="pack://application:,,,/app.ico"
-        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
-    <Grid Margin="20">
+        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
+    <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -15,42 +15,50 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <TextBlock Text="{Binding [preview.intro], Source={x:Static core:Loc.I}}" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,12" />
+        <Border Background="{StaticResource Bar}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="16,10">
+            <TextBlock Text="{Binding [preview.intro], Source={x:Static core:Loc.I}}" FontSize="14" FontWeight="SemiBold" />
+        </Border>
 
-        <StackPanel Grid.Row="1">
+        <StackPanel Grid.Row="1" Margin="16,12,16,0">
             <TextBlock x:Name="LoadingText" Text="{Binding [preview.loading], Source={x:Static core:Loc.I}}" Foreground="{StaticResource Sub}" Margin="0,0,0,8" />
-            <TextBlock x:Name="NothingText" Foreground="{StaticResource Accent}" FontWeight="SemiBold" Visibility="Collapsed" Margin="0,0,0,8" />
-            <ItemsControl x:Name="SummaryList">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <Border Style="{StaticResource CardBorder}" Padding="14,10" Margin="0,0,0,8">
-                            <DockPanel>
-                                <TextBlock DockPanel.Dock="Left" Text="{Binding Name}" FontWeight="SemiBold" Width="190" VerticalAlignment="Top" Margin="0,3,0,0" TextWrapping="Wrap" />
-                                <ItemsControl ItemsSource="{Binding Chips}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <WrapPanel />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Border Background="{Binding Soft}" CornerRadius="10" Padding="9,3" Margin="0,0,8,4">
-                                                <TextBlock Text="{Binding Text}" Foreground="{Binding Strong}" FontSize="12.5" />
-                                            </Border>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </DockPanel>
-                        </Border>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
+            <TextBlock x:Name="NothingText" Foreground="{StaticResource Accent}" Visibility="Collapsed" Margin="0,0,0,8" />
+            <Border Style="{StaticResource CardBorder}" BorderThickness="1,1,1,0">
+                <ItemsControl x:Name="SummaryList">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource RowBorder}" Padding="10,6">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Left" Text="{Binding Name}" FontWeight="SemiBold" Width="180" VerticalAlignment="Top" TextWrapping="Wrap" />
+                                    <Border DockPanel.Dock="Left" Style="{StaticResource VLine}" Margin="0,-6,10,-6" />
+                                    <ItemsControl ItemsSource="{Binding Chips}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
+                                                    <Rectangle Width="6" Height="6" Fill="{Binding Strong}" VerticalAlignment="Center" Margin="0,1,6,0" />
+                                                    <TextBlock Text="{Binding Text}" Foreground="{Binding Strong}" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </DockPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Border>
         </StackPanel>
 
-        <Border Grid.Row="2" Style="{StaticResource CardBorder}" Margin="0,4,0,0">
+        <Border Grid.Row="2" Style="{StaticResource CardBorder}" Margin="16,12,16,0">
             <DockPanel>
-                <TextBlock DockPanel.Dock="Top" Text="{Binding [preview.details], Source={x:Static core:Loc.I}}" FontWeight="SemiBold" Margin="14,10,14,4" />
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14,0,10,10">
+                <Border DockPanel.Dock="Top" Background="{StaticResource Bar}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="10,4">
+                    <TextBlock Text="{Binding [preview.details], Source={x:Static core:Loc.I}}" Style="{StaticResource SectionTitle}" />
+                </Border>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="10,4,6,6">
                     <ItemsControl x:Name="DetailList">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -62,12 +70,14 @@
             </DockPanel>
         </Border>
 
-        <TextBlock Grid.Row="3" x:Name="NoteText" Foreground="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,12,0,0" />
+        <TextBlock Grid.Row="3" x:Name="NoteText" Foreground="{StaticResource Sub}" FontSize="12" TextWrapping="Wrap" Margin="16,10,16,0" />
 
-        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
-            <Button Content="{Binding [preview.cancel], Source={x:Static core:Loc.I}}" IsCancel="True" Click="Cancel_Click" />
-            <Button x:Name="ApplyButton" Style="{StaticResource PrimaryBtn}" Content="{Binding [preview.apply], Source={x:Static core:Loc.I}}"
-                    IsEnabled="False" Click="Apply_Click" Margin="8,0,0,0" />
-        </StackPanel>
+        <Border Grid.Row="4" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Background="{StaticResource Bar}" Margin="0,12,0,0" Padding="16,9">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="{Binding [preview.cancel], Source={x:Static core:Loc.I}}" IsCancel="True" Click="Cancel_Click" />
+                <Button x:Name="ApplyButton" Style="{StaticResource PrimaryBtn}" Content="{Binding [preview.apply], Source={x:Static core:Loc.I}}"
+                        IsEnabled="False" Click="Apply_Click" />
+            </StackPanel>
+        </Border>
     </Grid>
 </Window>

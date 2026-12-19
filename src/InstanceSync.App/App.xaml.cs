@@ -189,15 +189,14 @@ public partial class App : Application
     {
         var content = (FrameworkElement)w.Content;
         content.UpdateLayout();
-        var width = w.ActualWidth;
-        var height = w.ActualHeight;
+        var width = content.ActualWidth;
+        var height = content.ActualHeight;
         var rtb = new RenderTargetBitmap((int)width, (int)height, 96, 96, PixelFormats.Pbgra32);
         var dv = new DrawingVisual();
         using (var dc = dv.RenderOpen())
         {
             dc.DrawRectangle((Brush)Resources["Bg"], null, new Rect(0, 0, width, height));
-            var m = content.Margin;
-            dc.DrawRectangle(new VisualBrush(content), null, new Rect(m.Left, m.Top, content.ActualWidth, content.ActualHeight));
+            dc.DrawRectangle(new VisualBrush(content), null, new Rect(0, 0, width, height));
         }
         rtb.Render(dv);
         var enc = new PngBitmapEncoder();

@@ -30,6 +30,7 @@ public partial class PreviewWindow : Window
     public PreviewWindow(SyncService svc, AppConfig draft)
     {
         InitializeComponent();
+        Ui.UseDarkTitleBar(this);
         _svc = svc;
         _draft = draft;
         NoteText.Text = Loc.T("preview.trashNote", draft.TrashDays);

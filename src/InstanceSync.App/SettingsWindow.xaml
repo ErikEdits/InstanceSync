@@ -5,30 +5,48 @@
         Title="{Binding [settings.title], Source={x:Static core:Loc.I}}" Width="520" SizeToContent="Height"
         Background="{StaticResource Bg}" Foreground="{StaticResource Text}" FontFamily="Segoe UI" FontSize="13"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="NoResize" Icon="pack://application:,,,/app.ico"
-        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
-    <StackPanel Margin="22">
-        <TextBlock Text="{Binding [settings.title], Source={x:Static core:Loc.I}}" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,16" />
+        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
+    <StackPanel>
+        <Border Background="{StaticResource Bar}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="16,10">
+            <TextBlock Text="{Binding [settings.title], Source={x:Static core:Loc.I}}" FontSize="14" FontWeight="SemiBold" />
+        </Border>
 
-        <TextBlock Text="{Binding [settings.language], Source={x:Static core:Loc.I}}" Foreground="{StaticResource Sub}" Margin="0,0,0,6" />
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
-            <RadioButton x:Name="LangDe" GroupName="lang" Content="Deutsch" />
-            <RadioButton x:Name="LangEn" GroupName="lang" Content="English" />
-        </StackPanel>
+        <Border Style="{StaticResource RowBorder}" Padding="16,11">
+            <DockPanel>
+                <TextBlock Text="{Binding [settings.language], Source={x:Static core:Loc.I}}" Width="260" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="LangDe" GroupName="lang" Content="Deutsch" />
+                    <RadioButton x:Name="LangEn" GroupName="lang" Content="English" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
 
-        <CheckBox x:Name="AutostartBox" Margin="0,0,0,18">
-            <TextBlock Text="{Binding [settings.autostart], Source={x:Static core:Loc.I}}" TextWrapping="Wrap" />
-        </CheckBox>
+        <Border Style="{StaticResource RowBorder}" Padding="16,11">
+            <CheckBox x:Name="AutostartBox">
+                <TextBlock Text="{Binding [settings.autostart], Source={x:Static core:Loc.I}}" TextWrapping="Wrap" />
+            </CheckBox>
+        </Border>
 
-        <TextBlock Text="{Binding [settings.trashDays], Source={x:Static core:Loc.I}}" Foreground="{StaticResource Sub}" Margin="0,0,0,6" />
-        <TextBox x:Name="TrashDaysBox" Width="90" HorizontalAlignment="Left" Margin="0,0,0,18" />
+        <Border Style="{StaticResource RowBorder}" Padding="16,9">
+            <DockPanel>
+                <TextBlock Text="{Binding [settings.trashDays], Source={x:Static core:Loc.I}}" Width="260" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <TextBox x:Name="TrashDaysBox" Width="70" HorizontalAlignment="Left" />
+            </DockPanel>
+        </Border>
 
-        <Button Style="{StaticResource GhostBtn}" HorizontalAlignment="Left" Margin="-8,0,0,0"
-                Content="{Binding [settings.openData], Source={x:Static core:Loc.I}}" Click="OpenData_Click" />
-        <TextBlock x:Name="AboutText" Foreground="{StaticResource Faint}" Margin="0,10,0,0" />
+        <Border Style="{StaticResource RowBorder}" Padding="10,7,16,9">
+            <StackPanel>
+                <Button Style="{StaticResource GhostBtn}" HorizontalAlignment="Left" Margin="0"
+                        Content="{Binding [settings.openData], Source={x:Static core:Loc.I}}" Click="OpenData_Click" />
+                <TextBlock x:Name="AboutText" Foreground="{StaticResource Faint}" FontSize="12" Margin="6,6,0,0" />
+            </StackPanel>
+        </Border>
 
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-            <Button Content="{Binding [preview.cancel], Source={x:Static core:Loc.I}}" IsCancel="True" />
-            <Button Style="{StaticResource PrimaryBtn}" Content="{Binding [settings.save], Source={x:Static core:Loc.I}}" Click="Save_Click" Margin="8,0,0,0" IsDefault="True" />
-        </StackPanel>
+        <Border Background="{StaticResource Bar}" Padding="16,9" Margin="0,14,0,0" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="{Binding [preview.cancel], Source={x:Static core:Loc.I}}" IsCancel="True" />
+                <Button Style="{StaticResource PrimaryBtn}" Content="{Binding [settings.save], Source={x:Static core:Loc.I}}" Click="Save_Click" IsDefault="True" />
+            </StackPanel>
+        </Border>
     </StackPanel>
 </Window>

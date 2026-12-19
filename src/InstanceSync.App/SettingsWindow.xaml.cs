@@ -13,6 +13,7 @@ public partial class SettingsWindow : Window
     public SettingsWindow(SyncService svc)
     {
         InitializeComponent();
+        Ui.UseDarkTitleBar(this);
         _svc = svc;
         var cfg = svc.Config;
         LangDe.IsChecked = cfg.Language != "en";

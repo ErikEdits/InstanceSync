@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     public MainWindow(SyncService svc)
     {
         InitializeComponent();
+        Ui.UseDarkTitleBar(this);
         _svc = svc;
         _vm = new MainVm(svc);
         DataContext = _vm;
