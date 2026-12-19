@@ -15,6 +15,8 @@ public sealed class SyncContext
     /// <summary>(state key, instance id) → user confirmed a mass deletion.</summary>
     public Func<string, string, bool> AllowMassDelete { get; init; } = (_, _) => false;
     public Action<LogLevel, string>? Log { get; init; }
+    /// <summary>True the first time a notice key is seen (the service uses it to avoid repeating the same message).</summary>
+    public Func<string, bool> FirstNotice { get; init; } = _ => true;
 }
 
 /// <summary>What one sync (or preview) of one item did.</summary>
@@ -30,7 +32,18 @@ public sealed class ItemResult
     public long Bytes { get; set; }
     public List<HeldDeletion> Held { get; } = [];
     public List<string> Lines { get; } = [];
+    /// <summary>Instance id → files that a running game keeps open; retried when that game is closed.</summary>
+    public Dictionary<string, (Instance Instance, int Count)> InUse { get; } = new(StringComparer.Ordinal);
     public bool HasChanges => Copies + Deletes + Replaced > 0;
+
+    public readonly record struct Mark(int Copies, int Deletes, int Replaced, long Bytes, int Lines);
+    public Mark Snapshot() => new(Copies, Deletes, Replaced, Bytes, Lines.Count);
+    /// <summary>Takes back the counts and lines of an operation that did not happen after all.</summary>
+    public void Rollback(Mark m)
+    {
+        Copies = m.Copies; Deletes = m.Deletes; Replaced = m.Replaced; Bytes = m.Bytes;
+        if (Lines.Count > m.Lines) Lines.RemoveRange(m.Lines, Lines.Count - m.Lines);
+    }
 
     public void Line(string s)
     {
@@ -60,6 +73,10 @@ public static class ItemSync
                 list.Add(RunWorlds(ctx, item, instances));
                 break;
         }
+        foreach (var r in list)
+            foreach (var (inst, n) in r.InUse.Values)
+                if (ctx.FirstNotice("wait|" + inst.Id + "|" + r.StateKey))
+                    ctx.Log?.Invoke(LogLevel.Info, Loc.T("log.waitInUse", ItemName(item), n, inst.Name));
         return list;
     }
 
@@ -154,6 +171,7 @@ public static class ItemSync
                 var t = op.Target;
                 var troot = roots[t.Id];
                 scans[t.Id].TryGetValue(d.Key, out var tEntry);
+                var mark = result.Snapshot();
                 if (op.Type == OpType.Delete)
                 {
                     var rel = tEntry!.Rel;
@@ -168,7 +186,7 @@ public static class ItemSync
                         PathUtil.RemoveEmptyParents(Path.GetDirectoryName(path)!, troot);
                         op.Ok = true;
                     }
-                    catch (Exception ex) { Fail(ctx, result, item, rel, t.Instance, ex); }
+                    catch (Exception ex) { Fail(ctx, result, mark, item, rel, t.Instance, ex); }
                 }
                 else
                 {
@@ -191,7 +209,7 @@ public static class ItemSync
                         CopyFile(src, dst, sEntry.Mtime);
                         op.Ok = true;
                     }
-                    catch (Exception ex) { Fail(ctx, result, item, rel, t.Instance, ex); }
+                    catch (Exception ex) { Fail(ctx, result, mark, item, rel, t.Instance, ex); }
                 }
             }
         }
@@ -200,10 +218,24 @@ public static class ItemSync
         return result;
     }
 
-    static void Fail(SyncContext ctx, ItemResult result, SyncItemDef item, string rel, Instance inst, Exception ex)
+    static void Fail(SyncContext ctx, ItemResult result, ItemResult.Mark mark, SyncItemDef item, string rel, Instance inst, Exception ex)
     {
+        result.Rollback(mark);
+        var sharing = ex is IOException io && (io.HResult & 0xFFFF) is 32 or 33; // sharing / lock violation
+        if ((sharing || ex is UnauthorizedAccessException) && ctx.IsRunning(inst))
+        {
+            // A running game keeps files open (resource packs, for example) and Windows then refuses to replace them.
+            // Not an error: it is synced again as soon as that game is closed.
+            result.Waiting++;
+            var n = result.InUse.TryGetValue(inst.Id, out var w) ? w.Count : 0;
+            result.InUse[inst.Id] = (inst, n + 1);
+            return;
+        }
         result.Failed++;
-        ctx.Log?.Invoke(LogLevel.Warn, Loc.T("log.failed", ItemName(item), rel, inst.Name, ex.Message));
+        var text = sharing
+            ? Loc.T("log.inUse", ItemName(item), rel, inst.Name)
+            : Loc.T("log.failed", ItemName(item), rel, inst.Name, ex.Message);
+        if (ctx.FirstNotice("fail|" + text)) ctx.Log?.Invoke(LogLevel.Warn, text);
     }
 
     static void CopyFile(string src, string dst, DateTime mtimeUtc)
@@ -371,6 +403,7 @@ public static class ItemSync
                 .SelectMany(d => d.Ops.Where(o => o.Target == t).Select(o => (d.Key, o.Type))).ToList();
             var changed = entryOps.Count(x => x.Type == OpType.Write);
             var removed = entryOps.Count(x => x.Type == OpType.Delete);
+            var mark = result.Snapshot();
             result.Copies += Math.Max(changed, removed == 0 ? 1 : 0); // a pure reorder counts as one change
             result.Deletes += removed;
             result.Line(changed + removed == 0
@@ -397,7 +430,7 @@ public static class ItemSync
                 PathUtil.AtomicWriteBytes(path, NbtIO.Write(root));
                 foreach (var o in tOps) o.Ok = true;
             }
-            catch (Exception ex) { Fail(ctx, result, item, "servers.dat", t.Instance, ex); }
+            catch (Exception ex) { Fail(ctx, result, mark, item, "servers.dat", t.Instance, ex); }
         }
 
         if (!ctx.DryRun)
@@ -464,6 +497,7 @@ public static class ItemSync
                 continue;
             }
             if (tOps.Count == 0) continue;
+            var mark = result.Snapshot();
             result.Copies += tOps.Count;
             result.Line(Loc.T("line.options", t.Instance.Name, tOps.Count, string.Join(", ", tOps.Take(4).Select(x => x.d.Key)) + (tOps.Count > 4 ? ", …" : "")));
             if (ctx.DryRun) continue;
@@ -483,7 +517,7 @@ public static class ItemSync
                 PathUtil.AtomicWriteText(path, string.Join(nl, ls) + nl);
                 foreach (var (_, o) in tOps) o.Ok = true;
             }
-            catch (Exception ex) { Fail(ctx, result, item, "options.txt", t.Instance, ex); }
+            catch (Exception ex) { Fail(ctx, result, mark, item, "options.txt", t.Instance, ex); }
         }
 
         if (!ctx.DryRun) Reconciler.Commit(st, replicas, res);
@@ -579,6 +613,7 @@ public static class ItemSync
                 var t = op.Target;
                 var saves = Path.Combine(t.Instance.GameDir, "saves");
                 worlds[t.Id].TryGetValue(d.Key, out var tw);
+                var mark = result.Snapshot();
                 if (op.Type == OpType.Delete)
                 {
                     result.Deletes++;
@@ -591,7 +626,7 @@ public static class ItemSync
                         else PathUtil.DeleteDirectory(path);
                         op.Ok = true;
                     }
-                    catch (Exception ex) { Fail(ctx, result, item, tw.Name, t.Instance, ex); }
+                    catch (Exception ex) { Fail(ctx, result, mark, item, tw.Name, t.Instance, ex); }
                     continue;
                 }
 
@@ -622,7 +657,7 @@ public static class ItemSync
                     op.ResultValue = WorldFingerprint(dst).Value;
                     op.Ok = true;
                 }
-                catch (Exception ex) { Fail(ctx, result, item, name, t.Instance, ex); }
+                catch (Exception ex) { Fail(ctx, result, mark, item, name, t.Instance, ex); }
             }
         }
 

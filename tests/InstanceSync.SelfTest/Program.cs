@@ -288,6 +288,63 @@ Console.WriteLine("\n[2] Folder sync (schematics)");
     svc.Dispose();
 }
 
+// =================================================================================================== 2b files a running game keeps open
+Console.WriteLine("\n[2b] Files a running game keeps open (resource packs)");
+{
+    var (_, d) = NewEnv("inuse");
+    var dirs = Modrinth(d, "A", "B");
+    string R(int i, string rel) => Path.Combine(dirs[i], "resourcepacks", rel);
+    Write(R(0, "pack.zip"), "pack v1", t0);
+    Write(R(1, "pack.zip"), "pack v1", t0);
+    Write(R(0, "other.zip"), "other", t0);
+    var svc = NewService(d, dirs, ["resourcepacks"]);
+    var logs = new System.Collections.Concurrent.ConcurrentQueue<LogEntry>();
+    svc.Logged += logs.Enqueue;
+    svc.RunNow();
+    Check(ReadOrNull(R(1, "other.zip")) == "other", "start: packs in sync");
+
+    // B "runs" and keeps pack.zip open the way Minecraft does (reading, no delete sharing)
+    svc.RunningOverride = () => new HashSet<string> { PathUtil.Key(dirs[1]) };
+    svc.RefreshRunning();
+    Write(R(0, "pack.zip"), "pack v2", t0.AddMinutes(10));
+    var held = new FileStream(R(1, "pack.zip"), FileMode.Open, FileAccess.Read, FileShare.Read);
+    logs.Clear();
+    var r1 = svc.RunNow();
+    Check(ReadOrNull(R(1, "pack.zip")) == "pack v1", "the open file in the running instance is left alone");
+    Check(r1.Sum(x => x.Waiting) == 1 && r1.Sum(x => x.Failed) == 0, "counted as waiting, not as an error");
+    Check(r1.All(x => x.Copies == 0 && x.Lines.Count == 0), "nothing is reported as copied");
+    Check(!logs.Any(e => e.Level >= LogLevel.Warn), "no warning in the log");
+    var waitText = Loc.T("log.waitInUse", ItemSync.ItemName(SyncItemDef.ResourcePacks), 1, "B");
+    Check(logs.Count(e => e.Text == waitText) == 1, "one calm note: waits until the game is closed");
+    logs.Clear();
+    svc.RunNow();
+    svc.RunNow();
+    Check(logs.IsEmpty, "the retries stay quiet");
+
+    svc.Start();
+    Thread.Sleep(2500); // the first background run happens while the game still runs
+    held.Dispose();     // the game is closed: Minecraft lets go of the file …
+    svc.RunningOverride = () => new HashSet<string>();
+    svc.RefreshRunning(); // … and InstanceSync notices that B stopped
+    var sw = Stopwatch.StartNew();
+    while (sw.Elapsed < TimeSpan.FromSeconds(15) && ReadOrNull(R(1, "pack.zip")) != "pack v2") Thread.Sleep(200);
+    Check(ReadOrNull(R(1, "pack.zip")) == "pack v2", $"synced right after the game closed ({sw.Elapsed.TotalSeconds:0.0} s)");
+    Check(svc.Trash.Entries.Count == 0, "a normal update after waiting does not fill the trash");
+
+    // not running, but another program has a file open: warned once, not on every retry
+    var held2 = new FileStream(R(0, "other.zip"), FileMode.Open, FileAccess.Read, FileShare.Read);
+    Write(R(1, "other.zip"), "other v2", t0.AddMinutes(20));
+    logs.Clear();
+    svc.RunNow();
+    svc.RunNow();
+    Thread.Sleep(3000); // the watcher's own run as well
+    Check(logs.Count(e => e.Level == LogLevel.Warn) == 1, "a file open in another program: one warning, not one per retry");
+    held2.Dispose();
+    svc.RunNow();
+    Check(ReadOrNull(R(0, "other.zip")) == "other v2", "and it is synced once the file is free");
+    svc.Dispose();
+}
+
 // =================================================================================================== 3 servers
 Console.WriteLine("\n[3] Server list");
 {

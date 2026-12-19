@@ -14,6 +14,8 @@ public sealed class SyncService : IDisposable
     HashSet<string> _running = new(StringComparer.Ordinal);
     readonly Dictionary<string, HeldDeletion> _held = new();
     readonly HashSet<string> _allowMass = new();
+    readonly Dictionary<string, DateTime> _notices = new(StringComparer.Ordinal);            // messages already shown
+    readonly Dictionary<string, HashSet<string>> _waitingItems = new(StringComparer.Ordinal); // instance id → items to redo when it closes
     readonly Dictionary<string, DateTime> _due = new();
     readonly AutoResetEvent _wake = new(false);
     readonly List<FileSystemWatcher> _watchers = [];
@@ -191,6 +193,7 @@ public sealed class SyncService : IDisposable
                     IsRunning = IsInstanceRunning,
                     AllowMassDelete = (sk, id) => _allowMass.Contains(sk + "|" + id),
                     Log = Log,
+                    FirstNotice = FirstNotice,
                 };
                 foreach (var item in items)
                 {
@@ -208,6 +211,12 @@ public sealed class SyncService : IDisposable
                         UpdateHeld(r);
                         _allowMass.RemoveWhere(x => x.StartsWith(r.StateKey + "|", StringComparison.Ordinal));
                         Report(r);
+                        lock (_lock)
+                            foreach (var id in r.InUse.Keys)
+                            {
+                                if (!_waitingItems.TryGetValue(id, out var set)) _waitingItems[id] = set = new(StringComparer.Ordinal);
+                                set.Add(r.Item.Id);
+                            }
                     }
                 }
                 _state.Save(AppPaths.StateFile);
@@ -223,6 +232,22 @@ public sealed class SyncService : IDisposable
     }
 
     // ------------------------------------------------------------------------------------------- internals
+
+    /// <summary>
+    /// True the first time a message is shown. "wait|…" notices stay quiet until that game is closed,
+    /// other repeated warnings come back at most every 30 minutes.
+    /// </summary>
+    bool FirstNotice(string key)
+    {
+        lock (_lock)
+        {
+            var now = DateTime.UtcNow;
+            if (_notices.TryGetValue(key, out var t) && (key.StartsWith("wait|", StringComparison.Ordinal) || now - t < TimeSpan.FromMinutes(30)))
+                return false;
+            _notices[key] = now;
+            return true;
+        }
+    }
 
     List<Instance> SelectedInstances(AppConfig cfg)
     {
@@ -383,7 +408,13 @@ public sealed class SyncService : IDisposable
             if (was && !now)
             {
                 Log(LogLevel.Info, Loc.T("log.instanceStopped", i.Name));
-                foreach (var item in cfg.ActiveItems().Where(x => x.WaitsForClosedGame)) Queue(item.Id, 4000);
+                HashSet<string>? retry;
+                lock (_lock)
+                {
+                    _waitingItems.Remove(i.Id, out retry);
+                    foreach (var k in _notices.Keys.Where(k => k.StartsWith("wait|" + i.Id + "|", StringComparison.Ordinal)).ToList()) _notices.Remove(k);
+                }
+                foreach (var item in cfg.ActiveItems().Where(x => x.WaitsForClosedGame || retry?.Contains(x.Id) == true)) Queue(item.Id, 4000);
             }
         }
         Changed?.Invoke();
