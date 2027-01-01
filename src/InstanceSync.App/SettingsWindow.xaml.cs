@@ -25,6 +25,9 @@ public partial class SettingsWindow : Window
         PacksMatchBox.IsChecked = cfg.PacksMatchVersion;
         OwnPacksBox.IsChecked = cfg.OwnPacksAnyVersion;
         OwnPacksBox.IsEnabled = cfg.PacksMatchVersion;
+        FixWrongBox.IsChecked = cfg.FixWrongPacks;
+        FixWrongBox.IsEnabled = cfg.PacksMatchVersion;
+        PackUpdatesBox.IsChecked = cfg.PackUpdates;
         AboutText.Text = Loc.T("settings.about", Ui.Version) + " · github.com/ErikEdits/InstanceSync";
     }
 
@@ -37,13 +40,15 @@ public partial class SettingsWindow : Window
         cfg.Notify = NotifyBox.IsChecked == true;
         cfg.PacksMatchVersion = PacksMatchBox.IsChecked == true;
         cfg.OwnPacksAnyVersion = OwnPacksBox.IsChecked == true;
+        cfg.FixWrongPacks = FixWrongBox.IsChecked == true;
+        cfg.PackUpdates = PackUpdatesBox.IsChecked == true;
         try { Autostart.Set(AutostartBox.IsChecked == true); }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "InstanceSync", MessageBoxButton.OK, MessageBoxImage.Warning); }
         _svc.ApplyConfig(cfg);
         DialogResult = true;
     }
 
-    void PacksMatch_Click(object sender, RoutedEventArgs e) => OwnPacksBox.IsEnabled = PacksMatchBox.IsChecked == true;
+    void PacksMatch_Click(object sender, RoutedEventArgs e) => OwnPacksBox.IsEnabled = FixWrongBox.IsEnabled = PacksMatchBox.IsChecked == true;
 
     void OpenData_Click(object sender, RoutedEventArgs e)
     {

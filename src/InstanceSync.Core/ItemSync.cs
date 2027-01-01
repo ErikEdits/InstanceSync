@@ -40,6 +40,10 @@ public sealed class SyncContext
     /// <see cref="AppConfig.PacksMatchVersion"/>).</summary>
     public bool MatchMc { get; init; }
     public bool OwnPacksAnyVersion { get; init; }
+    /// <summary>See <see cref="AppConfig.PackUpdates"/>.</summary>
+    public bool PackUpdates { get; init; }
+    /// <summary>See <see cref="AppConfig.FixWrongPacks"/> (only with <see cref="MatchMc"/>).</summary>
+    public bool FixWrongPacks { get; init; }
     /// <summary>Asks Modrinth which version fits (null: no pack counts as known on Modrinth).</summary>
     public PackLookup? Modrinth { get; init; }
 }
@@ -108,7 +112,7 @@ public sealed class ItemResult
 public sealed record WorldInfo(string Key, string Name, IReadOnlyList<string> Instances, long Size, DateTime LastPlayed);
 
 /// <summary>The four kinds of sync: plain folders, the server list, options.txt and single-player worlds.</summary>
-public static class ItemSync
+public static partial class ItemSync
 {
     public static List<ItemResult> Run(SyncContext ctx, SyncItemDef item, IReadOnlyList<Instance> instances, AppConfig cfg)
     {
@@ -263,7 +267,13 @@ public static class ItemSync
         }
         if (replicas.Count < 2) return result;
         var packs = item.Id is "resourcepacks" or "shaderpacks";
-        if (packs) VariantsGone(st, scans);
+        HashSet<(string, string)>? switches = null;
+        if (packs)
+        {
+            switches = FindSwitches(ctx, st, roots, scans);
+            VariantsGone(st, scans);
+            ReplacedGone(st, scans);
+        }
 
         // (instance, key) → same content as the winning version; remembered so it is not hashed twice
         var same = new Dictionary<(string, string), bool>();
@@ -279,7 +289,8 @@ public static class ItemSync
         });
         result.Held.AddRange(res.Held);
         DropSourceless(res, replicas);
-        var downloads = packs ? KeepOneVersion(ctx, result, item, relRoot, res, replicas, roots, scans, st) : [];
+        var downloads = packs ? KeepOneVersion(ctx, result, item, relRoot, res, replicas, roots, scans, st, switches) : [];
+        var swaps = packs ? PlanSwaps(ctx, result, item, relRoot, res, replicas, roots, scans, st, downloads) : [];
 
         int opsTotal = 0, copyFiles = 0;
         long bytesTotal = 0, copyBytes = 0;
@@ -310,6 +321,14 @@ public static class ItemSync
             copyBytes += dl.Version.File.Size;
             copyFiles++;
             result.Need(roots[dl.Target.Id], dl.Version.File.Size);
+        }
+        foreach (var s in swaps)
+        {
+            opsTotal++;
+            bytesTotal += s.Size;
+            copyBytes += s.Size;
+            copyFiles++;
+            result.Need(roots[s.Target.Id], s.Size);
         }
         if (!CheckSpace(ctx, result)) return result;
         if (!ctx.DryRun && maybeSame.Count > 0 && ctx.BigUsed + copyBytes > ctx.BigLimit)
@@ -469,8 +488,13 @@ public static class ItemSync
             if (result.Stopped) break;
         }
         if (!result.Stopped) LoadDownloads(ctx, result, item, stateKey, relRoot, downloads, roots, scans, st);
+        if (!result.Stopped) DoSwaps(ctx, result, item, stateKey, relRoot, swaps, roots);
 
-        if (!ctx.DryRun) Reconciler.Commit(st, replicas, res);
+        if (!ctx.DryRun)
+        {
+            Reconciler.Commit(st, replicas, res);
+            SwapState(st, swaps);
+        }
         return result;
     }
 
@@ -610,9 +634,10 @@ public static class ItemSync
     /// not done, so the next run skips it again and nothing is ever deleted because of it.
     /// </summary>
     static List<PackDownload> KeepOneVersion(SyncContext ctx, ItemResult result, SyncItemDef item, string relRoot, DecideResult res,
-        IReadOnlyList<Replica> replicas, Dictionary<string, string> roots, Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st)
+        IReadOnlyList<Replica> replicas, Dictionary<string, string> roots, Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st,
+        HashSet<(string, string)>? switches)
     {
-        SwitchStaysLocal(res, scans, st);
+        SwitchStaysLocal(res, scans, st, switches);
         KeepVariantsLocal(res, scans, st);
         KeepOriginsOut(res, scans, st);
         DropOrphanVariants(res, replicas, scans, st);
@@ -853,11 +878,12 @@ public static class ItemSync
     /// not get the pack that version stands for.</summary>
     static void KeepOriginsOut(DecideResult res, Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st)
     {
-        if (st.Variants.Count == 0) return;
+        if (st.Variants.Count == 0 && st.Replaced.Count == 0) return;
+        static bool StandsFor(Dictionary<string, Dictionary<string, List<string>>> map, string id, Dictionary<string, FileEntry> scan, string key) =>
+            map.TryGetValue(id, out var vars) && vars.Any(v => scan.ContainsKey(v.Key) && v.Value.Contains(key, StringComparer.Ordinal));
         foreach (var d in res.Decisions)
-            d.Ops.RemoveAll(o => o.Type == OpType.Write && st.Variants.TryGetValue(o.Target.Id, out var vars) &&
-                                 scans.TryGetValue(o.Target.Id, out var scan) &&
-                                 vars.Any(v => scan.ContainsKey(v.Key) && v.Value.Contains(d.Key, StringComparer.Ordinal)));
+            d.Ops.RemoveAll(o => o.Type == OpType.Write && scans.TryGetValue(o.Target.Id, out var scan) &&
+                                 (StandsFor(st.Variants, o.Target.Id, scan, d.Key) || StandsFor(st.Replaced, o.Target.Id, scan, d.Key)));
     }
 
     /// <summary>
@@ -907,7 +933,8 @@ public static class ItemSync
     /// in the launcher, for example the Modrinth App switching "Pack 26.3" to "Pack 1.21.11") is a change of that
     /// instance only: the other instances keep their version, nothing is deleted there.
     /// </summary>
-    static void SwitchStaysLocal(DecideResult res, Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st)
+    static void SwitchStaysLocal(DecideResult res, Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st,
+        HashSet<(string, string)>? switches)
     {
         // pack families each instance has now (top-level entries)
         var families = new Dictionary<string, Dictionary<string, HashSet<string>>>();
@@ -928,12 +955,15 @@ public static class ItemSync
             if (d.NewValue != null || !d.Ops.Any(o => o.Type == OpType.Delete)) continue;
             if (!st.Base.TryGetValue(d.Key, out var baseVal) || baseVal == null) continue;
             var top = TopOf(d.Key);
-            if (PackVersions.Of(top) is not { } fam) continue;
+            var fam = PackVersions.Of(top);
+            if (fam == null && (switches == null || switches.Count == 0)) continue;
             // the instances that deleted it: had it last time, do not have it now
             var deleters = scans.Keys.Where(id => !scans[id].ContainsKey(d.Key) &&
                                                   st.Seen.TryGetValue(id, out var seen) && seen.ContainsKey(d.Key)).ToList();
             if (deleters.Count == 0) continue;
-            var switched = deleters.All(id => families[id].TryGetValue(fam.Name, out var tops) && tops.Any(t => t != top));
+            // by the name, or found by FindSwitches (the same Modrinth project)
+            var switched = deleters.All(id => switches?.Contains((id, top)) == true ||
+                                              (fam is { } f && families[id].TryGetValue(f.Name, out var tops) && tops.Any(t => t != top)));
             if (!switched) continue;
             d.NewValue = baseVal;
             d.Source = d.Ops.Select(o => o.Target).FirstOrDefault(t => t.Current!.TryGetValue(d.Key, out var v) && v == baseVal);

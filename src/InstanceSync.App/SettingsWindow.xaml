@@ -55,6 +55,12 @@
                 <CheckBox x:Name="OwnPacksBox" Margin="22,8,0,0">
                     <TextBlock Text="{Binding [settings.ownPacks], Source={x:Static core:Loc.I}}" TextWrapping="Wrap" />
                 </CheckBox>
+                <CheckBox x:Name="FixWrongBox" Margin="22,8,0,0">
+                    <TextBlock Text="{Binding [settings.fixWrong], Source={x:Static core:Loc.I}}" TextWrapping="Wrap" />
+                </CheckBox>
+                <CheckBox x:Name="PackUpdatesBox" Margin="0,10,0,0">
+                    <TextBlock Text="{Binding [settings.packUpdates], Source={x:Static core:Loc.I}}" TextWrapping="Wrap" />
+                </CheckBox>
             </StackPanel>
         </Border>
 

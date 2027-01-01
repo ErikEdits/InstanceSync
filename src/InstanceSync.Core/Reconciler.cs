@@ -17,6 +17,13 @@ public sealed class KeyedState
     /// <summary>Packs loaded from Modrinth in the version for one instance's Minecraft version (instance id → key of
     /// the loaded file → keys of the packs it stands for). They stay in that instance and go when those packs go.</summary>
     public Dictionary<string, Dictionary<string, List<string>>> Variants { get; set; } = new();
+    /// <summary>Older pack versions a newer one replaced in an instance, by an update there or one InstanceSync passed
+    /// on (instance id → key of the new file → keys of the old versions). They do not come back into that instance while
+    /// it has the new file; when the new file is taken out, they count as taken out too.</summary>
+    public Dictionary<string, Dictionary<string, List<string>>> Replaced { get; set; } = new();
+    /// <summary>Pack updates still to pass on (instance id → key of its old version → key of the new version in another
+    /// instance). Done at the next run that can (a running game keeps its packs open).</summary>
+    public Dictionary<string, Dictionary<string, string>> Updates { get; set; } = new();
 }
 
 public sealed class SyncState

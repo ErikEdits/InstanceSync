@@ -31,6 +31,11 @@ public sealed class AppConfig
     public bool PacksMatchVersion { get; set; } = true;
     /// <summary>Own packs (not on Modrinth) also come when their pack.mcmeta names other versions.</summary>
     public bool OwnPacksAnyVersion { get; set; }
+    /// <summary>A newer version of a pack in one instance goes to the instances with an older version of it (for another
+    /// Minecraft version: the version for theirs).</summary>
+    public bool PackUpdates { get; set; } = true;
+    /// <summary>A pack for another Minecraft version is swapped for the version for the instance's own (from Modrinth).</summary>
+    public bool FixWrongPacks { get; set; } = true;
     public bool TrayHintShown { get; set; }
 
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
@@ -57,6 +62,7 @@ public sealed class AppConfig
         CustomFolders.Order().SequenceEqual(o.CustomFolders.Order()) &&
         SyncAllWorlds == o.SyncAllWorlds &&
         PacksMatchVersion == o.PacksMatchVersion && OwnPacksAnyVersion == o.OwnPacksAnyVersion &&
+        PackUpdates == o.PackUpdates && FixWrongPacks == o.FixWrongPacks &&
         Worlds.Order().SequenceEqual(o.Worlds.Order());
 
     public bool WorldWanted(string key) => SyncAllWorlds || Worlds.Contains(key);

@@ -425,8 +425,11 @@ public sealed class SyncService : IDisposable
                     foreach (var inst in Instances.Where(i => i.Id == p.Instance.Id || PathUtil.PhysicalKey(i.GameDir) == phys))
                     {
                         if (st.Seen.TryGetValue(inst.Id, out var seen)) seen.Remove(oldKey);
+                        // a version loaded earlier passes on what it stood for (else its going would delete that)
+                        var olds = new List<string> { oldKey };
+                        olds.AddRange(ItemSync.TakeOrigins(st, inst.Id, oldKey));
                         if (!st.Variants.TryGetValue(inst.Id, out var vars)) st.Variants[inst.Id] = vars = new Dictionary<string, List<string>>();
-                        vars[PathUtil.RelKey(name)] = [oldKey];
+                        vars[PathUtil.RelKey(name)] = olds.Distinct(StringComparer.Ordinal).ToList();
                     }
 
                     // switched on in the game: the new version is switched on instead
@@ -540,6 +543,8 @@ public sealed class SyncService : IDisposable
                 FreeSpace = Free,
                 MatchMc = cfg.PacksMatchVersion,
                 OwnPacksAnyVersion = cfg.OwnPacksAnyVersion,
+                PackUpdates = cfg.PackUpdates,
+                FixWrongPacks = cfg.FixWrongPacks,
                 Modrinth = Modrinth,
             };
             Modrinth.BeginRun();
@@ -606,6 +611,8 @@ public sealed class SyncService : IDisposable
                     Removed = NoteRemoved,
                     MatchMc = cfg.PacksMatchVersion,
                     OwnPacksAnyVersion = cfg.OwnPacksAnyVersion,
+                    PackUpdates = cfg.PackUpdates,
+                    FixWrongPacks = cfg.FixWrongPacks,
                     Modrinth = Modrinth,
                 };
                 Modrinth.BeginRun();
@@ -735,6 +742,7 @@ public sealed class SyncService : IDisposable
         st.Payload.Remove(key);
         foreach (var seen in st.Seen.Values) seen.Remove(key);
         foreach (var v in st.Variants.Values) v.Remove(key); // a loaded pack that was taken back is no removal
+        foreach (var v in st.Updates.Values) v.Remove(key);
     }
 
     // ------------------------------------------------------------------------------------------- internals

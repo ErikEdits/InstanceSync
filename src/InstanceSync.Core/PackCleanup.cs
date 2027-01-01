@@ -144,7 +144,8 @@ public static class PackCleanup
     /// InstanceSync, or by hand), with the version for the instance's Minecraft version. Only instances whose version
     /// is fixed (from the launcher's data); packs that are not on Modrinth are left alone.
     /// </summary>
-    public static WrongScan FindWrong(IEnumerable<Instance> instances, PackLookup look, Action<int, int>? progress = null, CancellationToken ct = default)
+    public static WrongScan FindWrong(IEnumerable<Instance> instances, PackLookup look, Action<int, int>? progress = null, CancellationToken ct = default,
+        IReadOnlyList<string>? folders = null)
     {
         var scan = new WrongScan();
         var files = new List<(Instance Inst, string Folder, string Name, string Path, long Size)>();
@@ -153,7 +154,7 @@ public static class PackCleanup
         {
             if (!inst.McFixed || string.IsNullOrWhiteSpace(inst.McVersion)) continue;
             if (!seenDirs.Add(PathUtil.PhysicalKey(inst.GameDir))) continue;
-            foreach (var folder in Folders)
+            foreach (var folder in folders ?? Folders)
             {
                 var root = System.IO.Path.Combine(inst.GameDir, folder);
                 try

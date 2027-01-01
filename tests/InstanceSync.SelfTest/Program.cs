@@ -46,13 +46,13 @@ if (args.Length > 0 && args[0] == "--packs-real")
     var ctx = new SyncContext
     {
         State = SyncState.Load(AppPaths.StateFile), Trash = null!, DryRun = true, MatchMc = true, Modrinth = look,
-        OwnPacksAnyVersion = args.Contains("--own"),
+        OwnPacksAnyVersion = args.Contains("--own"), PackUpdates = cfg.PackUpdates, FixWrongPacks = cfg.FixWrongPacks,
     };
     var sw = Stopwatch.StartNew();
     foreach (var item in new[] { SyncItemDef.ResourcePacks, SyncItemDef.ShaderPacks }.Where(x => cfg.EnabledItems.Contains(x.Id)))
         foreach (var r in ItemSync.Run(ctx, item, chosen, cfg))
         {
-            Console.WriteLine($"\n{item.Id}: {r.Copies} copies ({r.Downloads} from Modrinth), {r.OtherVersion} other version there, {r.OtherMc} not for that version, {r.McWaiting} waiting, {r.Deletes} deletes");
+            Console.WriteLine($"\n{item.Id}: {r.Copies} copies ({r.Downloads} from Modrinth), {r.Replaced} replaced, {r.OtherVersion} other version there, {r.OtherMc} not for that version, {r.McWaiting} waiting, {r.Deletes} deletes, {r.Bytes / 1024 / 1024} MB");
             foreach (var l in r.Lines.Where(l => args.Contains("--all") || !l.Contains(" → ") || l.Contains("Modrinth"))) Console.WriteLine("  " + l);
         }
     Console.WriteLine($"\n{sw.ElapsedMilliseconds} ms, Modrinth offline: {look.Offline}");
@@ -931,20 +931,20 @@ Console.WriteLine("\n[14] Only one version of a pack per instance");
         "other packs (and pack folders) are copied as usual");
     Check(svc.RunNow().All(x => !x.HasChanges) && svc.Trash.Entries.Count == 0, "next run: nothing to do, nothing deleted");
 
-    // A updates its pack: 1.9.1 goes, 1.9.3 comes. The others keep their own version.
+    // A updates its pack: 1.9.1 goes, 1.9.3 comes. The others get the update instead of a second version.
     File.Delete(P(0, "LIGHT-Shaders-1.9.1.zip"));
     Write(P(0, "LIGHT-Shaders-1.9.3.zip"), "light 1.9.3", t0.AddMinutes(20));
     svc.RunNow();
-    Check(Light(0) == "LIGHT-Shaders-1.9.3.zip" && Light(1) == "LIGHT-Shaders-1.9.0.zip" && Light(2) == "LIGHT-Shaders-1.9.2.zip" && Light(3) == "LIGHT-Shaders-1.9.2.zip",
-        "a new version in one instance does not pile up in the others");
-    Check(svc.Trash.Entries.Count == 0, "nothing went to the trash");
+    Check(Enumerable.Range(0, 4).All(i => Light(i) == "LIGHT-Shaders-1.9.3.zip"),
+        "an update in one instance replaces the older versions in the others (no second version is added)");
+    Check(svc.Trash.Entries.Count == 3 && svc.Trash.Entries.All(e => e.Reason == "updated"), "the 3 old versions are in the trash");
+    Check(svc.RunNow().All(x => !x.HasChanges), "the next run does nothing");
 
-    // C removes its pack: the copy in D goes too (normal deletion), then both get the newest one that is left.
-    File.Delete(P(2, "LIGHT-Shaders-1.9.2.zip"));
+    // C removes its pack: it goes from the others too (normal deletion)
+    File.Delete(P(2, "LIGHT-Shaders-1.9.3.zip"));
     svc.RunNow();
-    Console.WriteLine($"         after C removed 1.9.2 → A: {Light(0)} | B: {Light(1)} | C: {Light(2)} | D: {Light(3)}");
-    Check(Light(2) == "LIGHT-Shaders-1.9.3.zip" && Light(3) == "LIGHT-Shaders-1.9.3.zip" && Light(1) == "LIGHT-Shaders-1.9.0.zip",
-        "an instance that lost its version gets the newest one that is left");
+    Console.WriteLine($"         after C removed 1.9.3 → A: {Light(0)} | B: {Light(1)} | C: {Light(2)} | D: {Light(3)}");
+    Check(Enumerable.Range(0, 4).All(i => Light(i) == ""), "a pack taken out of one instance goes from all of them");
     Check(svc.RunNow().All(x => !x.HasChanges), "then everything is stable");
 }
 
@@ -1498,7 +1498,7 @@ Console.WriteLine("\n[21] Packs for other Minecraft versions: right version from
     Copy("Better Lanterns v1.2.0 - 1.21.5.zip", RP(4, "bl custom.zip")); // E: the same project under a name without a version
     Directory.CreateDirectory(Path.Combine(dirs[1], "shaderpacks"));
 
-    var svc = NewService(d, dirs, ["resourcepacks", "shaderpacks"]);
+    var svc = NewService(d, dirs, ["resourcepacks", "shaderpacks"], c => c.FixWrongPacks = false);
     var fakeApi = (ModrinthFolderApi)svc.Modrinth.Api;
     var inst = svc.Instances.Where(i => dirs.Contains(i.GameDir, StringComparer.OrdinalIgnoreCase)).ToDictionary(i => Path.GetFileName(i.GameDir));
     Check(inst["A"].McFixed && inst["A"].McVersion == "1.21.11" && inst["B"].McFixed && inst["B"].McVersion == "26.3" &&
@@ -1675,7 +1675,7 @@ Console.WriteLine("\n[22] Clean-up: packs for another Minecraft version replaced
     Write(P(1, "", "options.txt"), "version:4671\n" + packLines + "fov:0.5\n", t0);
     Write(P(1, "config", "iris.properties"), "enableShaders=true\nshaderPack=Shiny Shader 1.0.zip\n", t0);
 
-    var svc = NewService(d, dirs, ["resourcepacks", "options"]);
+    var svc = NewService(d, dirs, ["resourcepacks", "options"], c => c.FixWrongPacks = false);
     var fakeApi = (ModrinthFolderApi)svc.Modrinth.Api;
     var inst = svc.Instances.Where(i => dirs.Contains(i.GameDir, StringComparer.OrdinalIgnoreCase)).ToDictionary(i => Path.GetFileName(i.GameDir));
     svc.RunNow();
@@ -1754,6 +1754,159 @@ Console.WriteLine("\n[22] Clean-up: packs for another Minecraft version replaced
     Check(Names(1) == $"{L1} | {LS} | {O1}" && Names(1, "shaderpacks") == S0 && File.ReadAllText(P(1, "config", "iris.properties")).Contains("Shiny Shader 1.0.zip"),
         "undo: B has the 1.21.11 files back, the old shader is switched on again");
     Check(Names(0) == $"{L1} | {LS} | {O1}" && Names(2) == $"{L1} | {L2} | {LS26}", "… and A and C still have all their packs");
+    Environment.SetEnvironmentVariable("INSTANCESYNC_MODRINTH_FAKE", null);
+}
+
+Console.WriteLine("\n[23] Updates: a new version of a pack in one instance goes to the others");
+{
+    var (fake, d) = NewEnv("updates");
+    var dirs = Modrinth(d, "A", "B", "C", "D");
+    using (var con = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(d.AppData, "ModrinthApp", "app.db")};Pooling=False"))
+    {
+        con.Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE instances (id TEXT NOT NULL, path TEXT NOT NULL, applied_content_set_id TEXT NULL, name TEXT NOT NULL, PRIMARY KEY (id));
+            CREATE TABLE instance_content_sets (id TEXT NOT NULL, instance_id TEXT NOT NULL, game_version TEXT NOT NULL, loader TEXT NOT NULL, PRIMARY KEY (id));
+            INSERT INTO instances VALUES ('local:a', 'A', 'set:a', 'A'), ('local:b', 'B', 'set:b', 'B'), ('local:c', 'C', 'set:c', 'C');
+            INSERT INTO instance_content_sets VALUES ('set:a', 'local:a', '1.21.11', 'fabric'), ('set:b', 'local:b', '1.21.11', 'fabric'), ('set:c', 'local:c', '26.3', 'fabric');
+            """;
+        cmd.ExecuteNonQuery();
+    }
+    // D has no fixed version (it plays whatever was started last): it gets files as they are
+    Write(Path.Combine(dirs[3], "logs", "latest.log"), "[12:00:00] [main/INFO]: Loading Minecraft 1.21.11 with Fabric Loader 0.18.1\n");
+    var mr = Path.Combine(fake, "modrinth");
+    Directory.CreateDirectory(mr);
+    var catalog = new List<string>();
+    void Publish(string project, string id, string file, string[] mcs, DateTime published)
+    {
+        var path = Path.Combine(mr, file);
+        File.WriteAllBytes(path, Encoding.UTF8.GetBytes(file + new string('.', 40)));
+        catalog.Add(System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["id"] = id, ["project_id"] = project, ["name"] = id, ["game_versions"] = mcs, ["loaders"] = new[] { "minecraft" },
+            ["date_published"] = published.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+            ["files"] = new[] { new Dictionary<string, object> { ["url"] = file, ["filename"] = file, ["primary"] = true, ["size"] = new FileInfo(path).Length,
+                ["hashes"] = new Dictionary<string, string> { ["sha1"] = ModrinthApis.Sha1Of(path), ["sha512"] = ModrinthApis.Sha512Of(path) } } },
+        }));
+        File.WriteAllText(Path.Combine(mr, "catalog.json"), "[" + string.Join(",", catalog) + "]");
+    }
+    const string C10 = "Cool Pack v1.0 - 1.21.11.zip", C10n = "Cool Pack v1.0 - 26.3.zip", C11 = "Cool Pack v1.1 - 1.21.11.zip", C11n = "Cool Pack v1.1 - 26.3.zip";
+    const string M10 = "MyPack 1.0.zip", M11 = "MyPack 1.1.zip";
+    // no version number in the names: only Modrinth knows they are the same pack
+    const string F1 = "Faithful Night.zip", F2 = "Faithful Night Remastered.zip";
+    const string G1 = "Glow 2.0 - 1.21.11.zip", G1n = "Glow 2.0 - 26.3.zip";
+    Publish("cool", "c10", C10, ["1.21.11"], t0.AddDays(-30));
+    Publish("cool", "c10n", C10n, ["26.3"], t0.AddDays(-29));
+    Publish("faith", "f1", F1, ["1.21.11", "26.3"], t0.AddDays(-30));
+    Publish("glow", "g1", G1, ["1.21.11"], t0.AddDays(-30));
+    Publish("glow", "g1n", G1n, ["26.3"], t0.AddDays(-30));
+    Environment.SetEnvironmentVariable("INSTANCESYNC_MODRINTH_FAKE", mr);
+    string RP(int i, string n = "") => Path.Combine(dirs[i], "resourcepacks", n);
+    void Put(int i, string file, DateTime when)
+    {
+        Directory.CreateDirectory(RP(i));
+        File.Copy(Path.Combine(mr, file), RP(i, file), overwrite: true);
+        File.SetLastWriteTimeUtc(RP(i, file), when);
+    }
+    foreach (var i in new[] { 0, 1, 2, 3 }) Directory.CreateDirectory(RP(i));
+    Put(0, C10, t0); Put(0, F1, t0);
+    Write(RP(0, M10), "my pack 1.0", t0);
+    var svc = NewService(d, dirs, ["resourcepacks"]);
+    var inst = svc.Instances.Where(i => dirs.Contains(i.GameDir, StringComparer.OrdinalIgnoreCase)).ToDictionary(i => Path.GetFileName(i.GameDir));
+    string Names(int i) => string.Join(" | ", Directory.EnumerateFileSystemEntries(RP(i)).Select(Path.GetFileName).Order(StringComparer.OrdinalIgnoreCase));
+    void Show(string when) { Console.WriteLine("         " + when); for (int i = 0; i < 4; i++) Console.WriteLine($"           {"ABCD"[i]}: {Names(i)}"); }
+    string Changes(List<ItemResult> r) => string.Join(", ", r.Where(x => x.HasChanges || x.Failed > 0)
+        .Select(x => $"{x.Copies} copied ({x.Downloads} from Modrinth), {x.Replaced} replaced, {x.Deletes} deleted, {x.Failed} failed"));
+    bool Same(int i, string name, string from) => File.ReadAllBytes(RP(i, name)).SequenceEqual(File.ReadAllBytes(Path.Combine(mr, from)));
+    svc.RunNow();
+    Show("start: A has the packs, then a sync");
+    Check(Names(1) == $"{C10} | {F1} | {M10}" && Names(2) == $"{C10n} | {F1} | {M10}" && Names(3) == $"{C10} | {F1} | {M10}",
+        "start: B and D get A's files, C (26.3) the Cool Pack for 26.3 from Modrinth");
+    Write(Path.Combine(dirs[1], "options.txt"), $"version:4671\nresourcePacks:[\"vanilla\",\"file/{C10}\",\"file/{M10}\"]\nfov:0.5\n", t0);
+    Write(Path.Combine(dirs[2], "options.txt"), $"version:4671\nresourcePacks:[\"vanilla\",\"file/{C10n}\"]\nfov:0.5\n", t0);
+
+    // 1) new versions come out and A updates (the launcher swaps the files); B's game is running
+    Publish("cool", "c11", C11, ["1.21.11"], t0.AddDays(-2));
+    Publish("cool", "c11n", C11n, ["26.3"], t0.AddDays(-1));
+    Publish("faith", "f2", F2, ["1.21.11", "26.3"], t0.AddDays(-1));
+    File.Delete(RP(0, C10)); Put(0, C11, t0.AddHours(2));
+    File.Delete(RP(0, F1)); Put(0, F2, t0.AddHours(2));
+    File.Delete(RP(0, M10)); Write(RP(0, M11), "my pack 1.1", t0.AddHours(2));
+    var off = svc.Config; off.PackUpdates = false;
+    var previewOff = svc.Preview(off).SelectMany(r => r.Lines).ToList();
+    var preview = svc.Preview(svc.Config).SelectMany(r => r.Lines).ToList();
+    foreach (var l in preview) Console.WriteLine("         preview: " + l);
+    Check(!previewOff.Any(l => l.Contains("Update")) && preview.Count(l => l.Contains("Update")) == 9,
+        "the preview shows the 9 updates (3 packs × B, C, D), none with \"Pack-Updates weitergeben\" switched off");
+    svc.RunningOverride = () => new HashSet<string> { inst["B"].Id };
+    svc.RefreshRunning();
+    var r1 = svc.RunNow();
+    Show($"A updated, sync while B's game runs: {Changes(r1)}");
+    Check(Names(0) == $"{C11} | {F2} | {M11}", "A keeps its new versions");
+    Check(Names(1) == $"{C10} | {F1} | {M10}", "B (game running) keeps its files for now, nothing is half done");
+    Check(Names(2) == $"{C11n} | {F2} | {M11}" && Same(2, C11n, C11n),
+        "C (26.3): Cool Pack 1.1 for 26.3 from Modrinth, Faithful Night Remastered (fits 26.3 too) and MyPack 1.1 (own pack) copied");
+    Check(Names(3) == $"{C11} | {F2} | {M11}", "D (any version) gets A's new files as they are");
+    Check(r1.Sum(r => r.Deletes) == 0 && r1.Sum(r => r.Replaced) == 6 && r1.Sum(r => r.Downloads) == 1 && r1.Sum(r => r.Failed) == 0,
+        "6 replaced (1 from Modrinth), nothing deleted, nothing failed");
+    Check(File.ReadAllText(Path.Combine(dirs[2], "options.txt")).Contains($"\"file/{C11n}\"") &&
+          !File.ReadAllText(Path.Combine(dirs[2], "options.txt")).Contains(C10n), "C: the new Cool Pack is switched on in place of the old one");
+    Check(svc.Trash.Entries.Count(e => e.Reason == "updated") == 6, "the 6 old versions are in the InstanceSync trash (reason: update)");
+    var updRun = svc.Journal.Runs.First();
+
+    // 2) B's game is closed: the updates are done there now
+    svc.RunningOverride = () => new HashSet<string>();
+    svc.RefreshRunning();
+    var r2 = svc.RunNow();
+    Show($"B's game closed, sync: {Changes(r2)}");
+    Check(Names(1) == $"{C11} | {F2} | {M11}" && File.ReadAllBytes(RP(1, C11)).SequenceEqual(File.ReadAllBytes(RP(0, C11))),
+        "B (same Minecraft version as A) gets A's new files once its game is closed");
+    Check(File.ReadAllText(Path.Combine(dirs[1], "options.txt")).Contains($"[\"vanilla\",\"file/{C11}\",\"file/{M11}\"]"),
+        "B: the new versions are switched on where the old ones were, in the same order");
+    var r3 = svc.RunNow();
+    Check(r3.All(r => !r.HasChanges && r.Failed == 0), "the next sync copies, replaces and deletes nothing");
+    var st = SyncState.Load(AppPaths.StateFile).Items.Values.First(v => v.Base.ContainsKey(PathUtil.RelKey(C11)));
+    Check(st.Updates.Count == 0, "no update is left waiting");
+
+    // 3) a step back in A (an older version) is not passed on
+    File.Delete(RP(0, C11)); Put(0, C10, t0.AddHours(3));
+    var r4 = svc.RunNow();
+    Show($"A goes back to Cool Pack 1.0, sync: {Changes(r4)}");
+    Check(Names(0).Contains(C10) && Names(1).Contains(C11) && Names(2).Contains(C11n) && Names(3).Contains(C11) && r4.All(r => r.Deletes == 0 && r.Replaced == 0),
+        "an older version is no update: the others keep 1.1, nothing deleted or replaced");
+    Check(svc.RunNow().All(r => !r.HasChanges), "and 1.1 does not come back into A, the next sync does nothing");
+    File.Delete(RP(0, C10)); Put(0, C11, t0.AddHours(4));
+    Check(svc.RunNow().All(r => r.Deletes == 0 && r.Replaced == 0) && Names(2).Contains(C11n), "A back on 1.1: everyone has it already");
+
+    // 4) a pack for another Minecraft version (copied by an older InstanceSync) is swapped during the sync
+    Put(0, G1, t0.AddHours(5)); Put(2, G1, t0.AddHours(5));
+    var r5 = svc.RunNow();
+    Show($"Glow for 1.21.11 in A and in C (26.3), sync: {Changes(r5)}");
+    Check(Names(2).Contains(G1n) && !Names(2).Contains(G1) && Names(1).Contains(G1) && Names(3).Contains(G1) && Names(0).Contains(G1),
+        "C's Glow for 1.21.11 is swapped for the one for 26.3; A, B and D have the 1.21.11 one");
+    Check(svc.RunNow().All(r => !r.HasChanges), "the next sync does nothing (the 1.21.11 Glow does not come back into C)");
+    // C updates its Glow (only for 26.3): A and B (1.21.11) have no such update, D played 1.21.11 last
+    const string G2n = "Glow 2.1 - 26.3.zip";
+    Publish("glow", "g2n", G2n, ["26.3"], t0.AddDays(-1));
+    File.Delete(RP(2, G1n)); Put(2, G2n, t0.AddHours(6));
+    var r5b = svc.RunNow();
+    Show($"C updates Glow to 2.1 (only for 26.3), sync: {Changes(r5b)}");
+    Check(Names(2).Contains(G2n) && new[] { 0, 1, 3 }.All(i => Names(i).Contains(G1) && !Names(i).Contains("2.1")) && r5b.All(r => r.Deletes == 0 && r.Replaced == 0),
+        "an update only for 26.3 does not go to A, B or D (D played 1.21.11 last): they keep Glow 2.0 for 1.21.11");
+    Check(svc.RunNow().All(r => !r.HasChanges), "and nothing happens at the next sync");
+
+    // 5) taking the pack out of A still takes it out everywhere (C's own version for 26.3 too)
+    File.Delete(RP(0, C11));
+    var r6 = svc.RunNow();
+    Show($"Cool Pack deleted in A, sync: {Changes(r6)}");
+    Check(Enumerable.Range(0, 4).All(i => !Names(i).Contains("Cool Pack")), "Cool Pack is gone from every instance");
+
+    // 6) the update run can be taken back
+    svc.Undo([updRun]);
+    Check(Names(2).Contains(C10n) && Names(2).Contains(F1) && Names(2).Contains(M10) && !Names(2).Contains(M11) &&
+          File.ReadAllText(Path.Combine(dirs[2], "options.txt")).Contains($"\"file/{C10n}\""),
+        "undo of the update run: C has its old versions back, switched on like before");
     Environment.SetEnvironmentVariable("INSTANCESYNC_MODRINTH_FAKE", null);
 }
 
