@@ -60,4 +60,22 @@ public static partial class PackVersions
         }
         return 0;
     }
+
+    // "1.21.11", "1.21", "26.3" – not "v1.4", "r5.10" or a date like "2026.12.0"
+    [System.Text.RegularExpressions.GeneratedRegex(@"(?<![\p{L}\p{N}.])(1\.\d{1,2}(?:\.\d{1,2})?|2[5-9]\.\d{1,2}(?:\.\d{1,2})?)(?![\p{N}]|\.\d)")]
+    private static partial System.Text.RegularExpressions.Regex McToken();
+
+    /// <summary>
+    /// How well a pack name fits the Minecraft version of an instance: 3 = names exactly that version,
+    /// 2 = names the same line (1.21.5 for 1.21.11), 1 = names no version, 0 = names only other versions.
+    /// </summary>
+    public static int McFit(string name, string? mc)
+    {
+        if (string.IsNullOrWhiteSpace(mc)) return 1;
+        var tokens = McToken().Matches(name).Select(m => m.Groups[1].Value).ToList();
+        if (tokens.Count == 0) return 1;
+        if (tokens.Contains(mc)) return 3;
+        static string Line(string v) { var p = v.Split('.'); return p[0] == "1" && p.Length > 1 ? p[0] + "." + p[1] : p[0]; }
+        return tokens.Any(t => Line(t) == Line(mc)) ? 2 : 0;
+    }
 }

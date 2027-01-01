@@ -72,8 +72,25 @@ public static class LauncherScanner
 
         // --- Modrinth App -------------------------------------------------------------------------------
         foreach (var root in new[] { Path.Combine(d.AppData, "ModrinthApp", "profiles"), Path.Combine(d.AppData, "com.modrinth.theseus", "profiles") })
-            foreach (var dir in SafeDirs(root))
-                Add(new Instance { Launcher = "Modrinth App", Name = Path.GetFileName(dir), GameDir = dir });
+        {
+            var dirs = SafeDirs(root).ToList();
+            var db = Path.Combine(Path.GetDirectoryName(root)!, "app.db");
+            var versions = dirs.Count > 0 && File.Exists(db) ? ModrinthDb.GameVersions(db) : [];
+            foreach (var dir in dirs)
+            {
+                var inst = new Instance { Launcher = "Modrinth App", Name = Path.GetFileName(dir), GameDir = dir };
+                if (versions.TryGetValue(inst.Name, out var v))
+                {
+                    inst.McVersion = v.Mc;
+                    inst.Loader = v.Loader?.ToLowerInvariant() switch
+                    {
+                        "fabric" => "Fabric", "neoforge" => "NeoForge", "forge" => "Forge", "quilt" => "Quilt", null or "" or "vanilla" => null,
+                        var other => char.ToUpperInvariant(other[0]) + other[1..],
+                    };
+                }
+                Add(inst);
+            }
+        }
 
         // --- CurseForge ---------------------------------------------------------------------------------
         foreach (var root in new[]

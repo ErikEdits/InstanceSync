@@ -79,6 +79,8 @@
 
         <Border Grid.Row="2" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Background="{StaticResource Bar}" Margin="0,2,0,0" Padding="16,9">
             <DockPanel>
+                <Button DockPanel.Dock="Left" Style="{StaticResource GhostBtn}" VerticalAlignment="Center" Margin="-6,0,12,0"
+                        Content="{Binding [modrinth.btn], Source={x:Static core:Loc.I}}" Click="Modrinth_Click" />
                 <TextBlock x:Name="SumText" Foreground="{StaticResource Sub}" VerticalAlignment="Center" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button Content="{Binding [preview.cancel], Source={x:Static core:Loc.I}}" IsCancel="True" />

@@ -29,14 +29,30 @@ Resource packs and shader packs are recognised by their name without the version
 `LIGHT-Shaders-1.9.1.zip` and `LIGHT-Shaders-1.9.2.zip` are the same pack.
 
 - An instance that already has some version of a pack gets no other version of it. It keeps its own.
-- An instance that has no version of it gets only the newest one.
+- An instance that has no version of it gets only one: the one made for its Minecraft version if the names say so
+  (`Pack 1.21.11.zip` for a 1.21.11 instance), otherwise the newest.
 - This rule never deletes or replaces anything. The preview shows what is left out.
+- Switching versions in one instance stays there. When the Modrinth App updates `Pack 26.3.zip` to
+  `Pack 1.21.11.zip` in one instance, the other instances keep their version; nothing is deleted there.
 - Names without a version number (`Anime Pack.zip`) are always their own pack. `Faithful 32x` and `Faithful 64x`
   stay two packs.
 
-**Clean up** lists instances that already hold several versions of one pack. The version that is switched on in
-the game (`options.txt`, Iris/Oculus/OptiFine settings) stays, otherwise the newest one. The others can be moved
-to the trash with one click, only in that instance. The clean-up is in the log and can be undone.
+**Clean up** lists instances that already hold several versions of one pack. What stays, in this order: the version
+switched on in the game (`options.txt`, Iris/Oculus/OptiFine settings), the version the Modrinth App wants for that
+instance, the version made for the instance's Minecraft version, the newest one. The others can be moved to the
+trash with one click, only in that instance. The clean-up is in the log and can be undone.
+
+## Modrinth App: "the updated filename belongs to another content item"
+
+The Modrinth App keeps a record of every file in its instances. When a pack disappears (deleted by InstanceSync, by
+hand, or moved to a trash), the record stays behind. An update that wants to write a file of that name then fails
+with this error.
+
+- **Repair Modrinth** (in the bar at the top when such records exist, and in the clean-up window) removes these
+  records. Only for resource, shader and data packs, never mods, and only while the Modrinth App is closed. A copy of
+  the removed records is kept in `%APPDATA%\InstanceSync\backups\modrinth`.
+- When InstanceSync itself removes a pack from a Modrinth instance, it removes the record as well, as soon as the
+  Modrinth App is closed.
 
 ## Supported launchers
 
@@ -129,6 +145,9 @@ instances.
 
 [MIT](LICENSE) © 2026 ErikEdits
 
+Uses [Microsoft.Data.Sqlite](https://github.com/dotnet/efcore) (MIT), [SQLitePCLRaw](https://github.com/ericsink/SQLitePCL.raw)
+(Apache 2.0) and [SQLite](https://sqlite.org) (public domain) to read and repair the Modrinth App database.
+
 ---
 
 ## Deutsch
@@ -156,8 +175,15 @@ LabyMod, NoRisk, Prism und weitere.
 - Eine Version pro Pack: Hat eine Instanz schon irgendeine Version eines Resource- oder Shaderpacks (z. B.
   LIGHT-Shaders 1.9.1), kommen andere Versionen (1.9.0, 1.9.2) nicht mehr dazu. Eine Instanz ohne das Pack bekommt
   nur die neueste. Gelöscht oder ersetzt wird dadurch nichts.
-- **Aufräumen**: zeigt Instanzen, in denen schon mehrere Versionen eines Packs liegen. Die im Spiel aktive (sonst
-  die neueste) bleibt, die anderen kommen auf Knopfdruck in den Papierkorb, nur in dieser Instanz. Rückgängig geht.
+- **Aufräumen**: zeigt Instanzen, in denen schon mehrere Versionen eines Packs liegen. Es bleibt die im Spiel
+  aktive, sonst die, die die Modrinth App will, sonst die für die Minecraft-Version der Instanz, sonst die neueste.
+  Die anderen kommen auf Knopfdruck in den Papierkorb, nur in dieser Instanz. Rückgängig geht.
+- Ein Versionswechsel in einer Instanz (z. B. ein Update in der Modrinth App) bleibt in dieser Instanz. In den
+  anderen wird nichts gelöscht.
+- **Modrinth reparieren**: entfernt alte Einträge von Packs, die es nicht mehr gibt, aus der Datenbank der Modrinth
+  App. Sie blockieren Updates mit „the updated filename belongs to another content item“. Nur Resource-, Shader- und
+  Datapacks, keine Mods, und nur bei geschlossener Modrinth App. Entfernt InstanceSync selbst ein Pack aus einer
+  Modrinth-Instanz, zieht es den Eintrag automatisch nach.
 - Große Abgleiche fragen zuerst: Würde ein Abgleich im Hintergrund mehr als 500 MB kopieren (einstellbar, 0 = nie
   fragen), wartet er auf dein OK. Oben erscheint ein Balken mit **Vorschau** und **Jetzt kopieren**.
 - Windows-Benachrichtigungen nach einem Abgleich im Hintergrund, bei Fehlern und wenn etwas auf dich wartet

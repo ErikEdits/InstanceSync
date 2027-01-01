@@ -22,6 +22,9 @@ public sealed class SyncState
     public Dictionary<string, KeyedState> Items { get; set; } = new();
     /// <summary>Files that already got their one-time backup before the first change (instance id|file → time).</summary>
     public Dictionary<string, DateTime> BackedUp { get; set; } = new();
+    /// <summary>Pack files InstanceSync took out of Modrinth instances whose database record is still to be removed
+    /// (instance id → "resourcepacks/x.zip", lower case). Done as soon as the Modrinth App is closed.</summary>
+    public Dictionary<string, List<string>> ModrinthGone { get; set; } = new();
 
     public KeyedState For(string key)
     {

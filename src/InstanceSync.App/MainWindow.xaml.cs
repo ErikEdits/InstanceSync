@@ -23,7 +23,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         Ui.UseDarkTitleBar(this);
         _svc = svc;
-        _vm = new MainVm(svc) { ShowDuplicates = ShowDuplicates, PreviewBig = PreviewBig };
+        _vm = new MainVm(svc) { ShowDuplicates = ShowDuplicates, PreviewBig = PreviewBig, RepairModrinth = RepairModrinth };
         DataContext = _vm;
         svc.Logged += e => Dispatcher.BeginInvoke(() => _vm.AddLog(e));
         svc.Changed += () => Dispatcher.BeginInvoke(_vm.OnServiceChanged);
@@ -71,6 +71,12 @@ public partial class MainWindow : Window
     void Trash_Click(object sender, RoutedEventArgs e) => new TrashWindow(_svc) { Owner = this }.ShowDialog();
 
     void Dups_Click(object sender, RoutedEventArgs e) => ShowDuplicates();
+
+    async void RepairModrinth()
+    {
+        await ModrinthRepair.Run(this, _svc);
+        _vm.UpdateBanners();
+    }
 
     void ShowDuplicates()
     {

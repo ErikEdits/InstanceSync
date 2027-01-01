@@ -15,7 +15,12 @@ public sealed class DupFile
     public int[] Version { get; init; } = [];
     /// <summary>Switched on in the game (options.txt / shader settings).</summary>
     public bool Active { get; init; }
-    /// <summary>The version that stays (active, or else the newest).</summary>
+    /// <summary>The Modrinth App wants this version for the instance (another version's update points at it).</summary>
+    public bool ModrinthWants { get; init; }
+    /// <summary>How well the name fits the instance's Minecraft version (see <see cref="PackVersions.McFit"/>).</summary>
+    public int Fit { get; init; } = 1;
+    /// <summary>The version that stays: active, else the one the Modrinth App wants, else the one made for this
+    /// Minecraft version, else the newest.</summary>
     public bool Keep { get; init; }
 }
 
@@ -45,6 +50,7 @@ public static class PackCleanup
             if (ct.IsCancellationRequested) break;
             if (!seenDirs.Add(PathUtil.PhysicalKey(inst.GameDir))) continue; // shares its folder with another instance
             var active = ActivePacks(inst.GameDir);
+            var modrinth = ModrinthDb.Versions(inst);
             foreach (var folder in Folders)
             {
                 var root = System.IO.Path.Combine(inst.GameDir, folder);
@@ -70,13 +76,25 @@ public static class PackCleanup
                     if (!byFamily.TryGetValue(fam.Name, out var list)) byFamily[fam.Name] = list = [];
                     list.Add(file);
                 }
-                foreach (var (pack, list) in byFamily)
+                foreach (var (pack, found) in byFamily)
                 {
-                    if (list.Count < 2) continue;
+                    if (found.Count < 2) continue;
+                    // the Modrinth App's update of one version points at another version: it wants that one here
+                    var info = found.ToDictionary(f => f, f => modrinth.GetValueOrDefault(folder + "/" + f.Name.ToLowerInvariant()));
+                    var wanted = found.Where(f => info[f].Version is { } v && found.Any(o => o != f && info[o].UpdateTo == v)).ToHashSet();
+                    var list = found.Select(f => new DupFile
+                    {
+                        Instance = f.Instance, Folder = f.Folder, Name = f.Name, Path = f.Path, IsDirectory = f.IsDirectory,
+                        Size = f.Size, Modified = f.Modified, Version = f.Version, Active = f.Active,
+                        ModrinthWants = wanted.Contains(f), Fit = PackVersions.McFit(f.Name, inst.McVersion),
+                    }).ToList();
                     var byVersion = Comparer<int[]>.Create(PackVersions.Compare);
                     var ordered = list.OrderByDescending(f => f.Version, byVersion).ThenByDescending(f => f.Modified).ToList();
-                    // keep what is switched on in the game; if nothing is, keep the newest version
-                    var keep = ordered.Any(f => f.Active) ? ordered.Where(f => f.Active).ToHashSet() : [ordered[0]];
+                    // keep what is switched on in the game; else what the Modrinth App wants, what is made for this
+                    // Minecraft version, the newest version – in this order
+                    var best = list.OrderByDescending(f => f.ModrinthWants).ThenByDescending(f => f.Fit)
+                        .ThenByDescending(f => f.Version, byVersion).ThenByDescending(f => f.Modified).First();
+                    var keep = ordered.Any(f => f.Active) ? ordered.Where(f => f.Active).ToHashSet() : [best];
                     groups.Add(new DupGroup
                     {
                         Instance = inst, Folder = folder, Pack = pack,
@@ -84,6 +102,7 @@ public static class PackCleanup
                         {
                             Instance = f.Instance, Folder = f.Folder, Name = f.Name, Path = f.Path, IsDirectory = f.IsDirectory,
                             Size = f.Size, Modified = f.Modified, Version = f.Version, Active = f.Active, Keep = keep.Contains(f),
+                            ModrinthWants = f.ModrinthWants, Fit = f.Fit,
                         }).ToList(),
                     });
                 }

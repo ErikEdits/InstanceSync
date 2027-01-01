@@ -14,6 +14,41 @@ if (args.Length > 0 && args[0] == "--scan-real")
     return 0;
 }
 
+if (args.Length > 0 && args[0] == "--modrinth-real")
+{
+    // Read-only: what "Repair Modrinth" and the clean-up would do on this PC. Nothing is written.
+    Console.OutputEncoding = Encoding.UTF8;
+    var found = LauncherScanner.Scan(SystemDirs.Current()).Where(i => ModrinthDb.DbOf(i) != null).ToList();
+    var errs = new List<string>();
+    var sw = Stopwatch.StartNew();
+    var deadRows = ModrinthDb.FindDead(found, null, errs);
+    Console.WriteLine($"dead records: {deadRows.Count} in {sw.ElapsedMilliseconds} ms, errors: {string.Join("; ", errs)}");
+    foreach (var g in deadRows.GroupBy(r => r.Instance.Name))
+        Console.WriteLine($"  {g.Key,-22} {g.Count(),5}  with content entry: {g.Count(r => r.EntryId != null)}  " +
+                          string.Join(", ", g.GroupBy(r => r.Rel.Split('/')[0]).Select(x => $"{x.Key} {x.Count()}")));
+    foreach (var r in deadRows.Where(r => r.EntryId != null)) Console.WriteLine($"    entry: {r.Instance.Name}: {r.Rel}");
+    var name = args.Length > 1 ? args[1] : null;
+    foreach (var grp in PackCleanup.Find(found.Where(i => name == null || i.Name == name)))
+        Console.WriteLine($"  dup {grp.Instance.Name} ({grp.Instance.McVersion}): " +
+                          string.Join(" | ", grp.Files.Select(f => (f.Keep ? "KEEP " : "") + f.Name + (f.ModrinthWants ? " [modrinth]" : "") + $" fit{f.Fit}")));
+    return 0;
+}
+
+if (args.Length > 1 && args[0] == "--modrinth-try")
+{
+    // Runs "Repair Modrinth" on a copy: <fake root> must hold AppData\Roaming\ModrinthApp\app.db (a copy) and the profiles.
+    Console.OutputEncoding = Encoding.UTF8;
+    Environment.SetEnvironmentVariable("INSTANCESYNC_FAKE_ROOT", args[1]);
+    var found = LauncherScanner.Scan(SystemDirs.FromFakeRoot(args[1])).Where(i => ModrinthDb.DbOf(i) != null).ToList();
+    ModrinthDb.RunningOverride = () => false;
+    var rowsBefore = ModrinthDb.FindDead(found);
+    var sw = Stopwatch.StartNew();
+    var res = ModrinthDb.RemoveDead(rowsBefore, Path.Combine(args[1], "backup"));
+    Console.WriteLine($"instances {found.Count}, dead {rowsBefore.Count}, removed {res.Removed}, entries {res.Entries}, {sw.ElapsedMilliseconds} ms, errors: {string.Join("; ", res.Errors)}");
+    Console.WriteLine("dead afterwards: " + ModrinthDb.FindDead(found).Count);
+    return 0;
+}
+
 if (args.Length > 1 && args[0] == "--make-demo")
 {
     // Builds a fake PC with several launchers for UI checks. Use with INSTANCESYNC_FAKE_ROOT=<dir>\pc, INSTANCESYNC_HOME=<dir>\home.
@@ -85,6 +120,29 @@ if (args.Length > 1 && args[0] == "--make-demo")
     // A conflict so the trash has something: same schematic name, different content.
     W(Path.Combine(mr, "OPSUCHT (6)", "schematics", "Basis.litematic"), "old base", 400);
     W(Path.Combine(mr, "OPSUCHT (4)", "schematics", "Basis.litematic"), "new base v2", 20);
+
+    // a Modrinth App database with three records of packs that are gone (for the "Repair Modrinth" banner)
+    using (var con = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(Path.GetDirectoryName(mr)!, "app.db")};Pooling=False"))
+    {
+        con.Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE instances (id TEXT NOT NULL PRIMARY KEY, path TEXT NOT NULL UNIQUE, applied_content_set_id TEXT NULL, name TEXT NOT NULL);
+            CREATE TABLE instance_content_sets (id TEXT NOT NULL PRIMARY KEY, instance_id TEXT NOT NULL, game_version TEXT NOT NULL, loader TEXT NOT NULL);
+            CREATE TABLE instance_files (id TEXT NOT NULL PRIMARY KEY, instance_id TEXT NOT NULL, relative_path TEXT NOT NULL, file_name TEXT NOT NULL,
+                enabled INTEGER NOT NULL, sha1 TEXT NOT NULL, size INTEGER NOT NULL, missing INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL, modified_at INTEGER NOT NULL);
+            CREATE TABLE instance_content_entries (id TEXT NOT NULL PRIMARY KEY, instance_id TEXT NOT NULL, content_set_id TEXT NOT NULL, file_id TEXT NULL,
+                project_type TEXT NOT NULL, project_id TEXT NULL, version_id TEXT NULL, source_kind TEXT NOT NULL, added_at INTEGER NOT NULL, modified_at INTEGER NOT NULL);
+            CREATE TABLE instance_content_update_checks (content_entry_id TEXT NOT NULL PRIMARY KEY, update_channel TEXT NOT NULL, update_version_id TEXT NULL, checked_at INTEGER NOT NULL);
+            INSERT INTO instances VALUES ('legacy:OPSUCHT (4)', 'OPSUCHT (4)', NULL, 'BUilding'), ('legacy:OPSUCHT (6)', 'OPSUCHT (6)', NULL, 'OPSUCHT');
+            INSERT INTO instance_files VALUES
+                ('f1', 'legacy:OPSUCHT (4)', 'resourcepacks/Better Lanterns v1.3.1 - 1.21.11.zip', 'Better Lanterns v1.3.1 - 1.21.11.zip', 1, 's', 1, 1, 0, 0),
+                ('f2', 'legacy:OPSUCHT (4)', 'shaderpacks/VertaLuxV7.zip', 'VertaLuxV7.zip', 1, 's', 1, 1, 0, 0),
+                ('f3', 'legacy:OPSUCHT (6)', 'resourcepacks/Old Pack.zip', 'Old Pack.zip', 1, 's', 1, 1, 0, 0);
+            INSERT INTO instance_content_entries VALUES ('e1', 'legacy:OPSUCHT (4)', 'set', 'f1', 'resourcepack', 'p', 'v', 'local', 0, 0);
+            """;
+        cmd.ExecuteNonQuery();
+    }
 
     var sel = new[] { mc, Path.Combine(mr, "OPSUCHT (4)"), Path.Combine(mr, "OPSUCHT (6)"), Path.Combine(mr, "OPSUCHT (10)") };
     var cfg0 = new AppConfig { SelectedInstances = sel.Select(PathUtil.Key).ToList(), EnabledItems = ["schematics", "servers", "options", "worlds"], Worlds = ["world 30-0", "world 300-1"] };
@@ -1040,6 +1098,180 @@ Console.WriteLine("\n[19] A new time stamp on the same packs does not ask about 
     Write(Path.Combine(dirs[0], "resourcepacks", "Same 1.zip"), new string('z', 900 * 1024), t0.AddDays(11));
     svc.RunNow(null, "change");
     Check(svc.BigWaiting is { Files: 4 }, $"real new content of the same size still asks ({svc.BigWaiting?.Files} files)");
+}
+
+// =================================================================================================== 20 Modrinth App database
+Console.WriteLine("\n[20] Modrinth App database: old records, repair, version switch");
+{
+    var (_, d) = NewEnv("modrinthdb");
+    var dirs = Modrinth(d, "A", "B", "C");
+    var db = Path.Combine(d.AppData, "ModrinthApp", "app.db");
+    using (var con = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={db};Pooling=False"))
+    {
+        con.Open();
+        using var cmd = con.CreateCommand();
+        // the tables of the real Modrinth App (only those InstanceSync touches), no real data
+        cmd.CommandText = """
+            PRAGMA journal_mode = WAL;
+            CREATE TABLE instances (id TEXT NOT NULL, path TEXT NOT NULL, applied_content_set_id TEXT NULL, name TEXT NOT NULL, PRIMARY KEY (id), UNIQUE (path));
+            CREATE TABLE instance_content_sets (id TEXT NOT NULL, instance_id TEXT NOT NULL, game_version TEXT NOT NULL, loader TEXT NOT NULL, PRIMARY KEY (id),
+                FOREIGN KEY (instance_id) REFERENCES instances(id) ON DELETE CASCADE);
+            CREATE TABLE instance_files (id TEXT NOT NULL, instance_id TEXT NOT NULL, relative_path TEXT NOT NULL, file_name TEXT NOT NULL, enabled INTEGER NOT NULL,
+                sha1 TEXT NOT NULL, size INTEGER NOT NULL, missing INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL, modified_at INTEGER NOT NULL,
+                PRIMARY KEY (id), UNIQUE (instance_id, relative_path), FOREIGN KEY (instance_id) REFERENCES instances(id) ON DELETE CASCADE);
+            CREATE TABLE instance_content_entries (id TEXT NOT NULL, instance_id TEXT NOT NULL, content_set_id TEXT NOT NULL, file_id TEXT NULL, project_type TEXT NOT NULL,
+                project_id TEXT NULL, version_id TEXT NULL, source_kind TEXT NOT NULL, added_at INTEGER NOT NULL, modified_at INTEGER NOT NULL, PRIMARY KEY (id),
+                FOREIGN KEY (instance_id) REFERENCES instances(id) ON DELETE CASCADE, FOREIGN KEY (content_set_id) REFERENCES instance_content_sets(id) ON DELETE CASCADE,
+                FOREIGN KEY (file_id) REFERENCES instance_files(id) ON DELETE SET NULL);
+            CREATE TABLE instance_content_update_checks (content_entry_id TEXT NOT NULL, update_channel TEXT NOT NULL, update_version_id TEXT NULL, checked_at INTEGER NOT NULL,
+                PRIMARY KEY (content_entry_id), FOREIGN KEY (content_entry_id) REFERENCES instance_content_entries(id) ON DELETE CASCADE);
+            CREATE TABLE instance_content_locks (file_id TEXT NOT NULL, PRIMARY KEY (file_id), FOREIGN KEY (file_id) REFERENCES instance_files(id) ON DELETE CASCADE);
+            CREATE TABLE store_blobs (sha512 TEXT PRIMARY KEY NOT NULL);
+            CREATE TABLE store_instance_files (file_id TEXT PRIMARY KEY NOT NULL REFERENCES instance_files(id) ON DELETE CASCADE,
+                blob_sha512 TEXT NOT NULL REFERENCES store_blobs(sha512) ON DELETE RESTRICT, materialization_kind TEXT NOT NULL);
+            INSERT INTO instances VALUES ('local:a', 'A', 'set:a', 'Alpha'), ('local:b', 'B', 'set:b', 'Beta'), ('legacy:C', 'C', 'set:c', 'Gamma');
+            INSERT INTO instance_content_sets VALUES ('set:a', 'local:a', '1.21.11', 'fabric'), ('set:b', 'local:b', '26.3', 'fabric'), ('set:c', 'legacy:C', '1.21.11', 'fabric');
+            INSERT INTO store_blobs VALUES ('blob1');
+            """;
+        cmd.ExecuteNonQuery();
+    }
+    int rowNo = 0;
+    string Row(string inst, string rel, bool missing = false, string? version = null, string? updateTo = null, bool file = true, string content = "x")
+    {
+        var id = "instance-file:" + ++rowNo;
+        var dir = dirs["ABC".IndexOf(inst[^1] == 'a' ? 'A' : inst[^1] == 'b' ? 'B' : 'C')];
+        if (file) Write(Path.Combine(dir, rel.Replace('/', '\\')), content);
+        using var con = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={db};Pooling=False");
+        con.Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = "INSERT INTO instance_files VALUES ($id, $inst, $rel, $name, 1, 'sha', 1, $miss, 0, 0)";
+        cmd.Parameters.AddWithValue("$id", id); cmd.Parameters.AddWithValue("$inst", inst); cmd.Parameters.AddWithValue("$rel", rel);
+        cmd.Parameters.AddWithValue("$name", rel.Split('/')[^1]); cmd.Parameters.AddWithValue("$miss", missing ? 1 : 0);
+        cmd.ExecuteNonQuery();
+        if (version != null)
+        {
+            cmd.Parameters.Clear();
+            var set = inst == "local:a" ? "set:a" : inst == "local:b" ? "set:b" : "set:c";
+            cmd.CommandText = $"INSERT INTO instance_content_entries VALUES ('entry:{rowNo}', $inst, '{set}', $id, 'resourcepack', 'proj', $v, 'local', 0, 0)";
+            cmd.Parameters.AddWithValue("$inst", inst); cmd.Parameters.AddWithValue("$id", id); cmd.Parameters.AddWithValue("$v", version);
+            cmd.ExecuteNonQuery();
+            if (updateTo != null)
+            {
+                cmd.CommandText = $"INSERT INTO instance_content_update_checks VALUES ('entry:{rowNo}', 'release', '{updateTo}', 0)";
+                cmd.ExecuteNonQuery();
+            }
+        }
+        if (missing || !file)
+        {
+            using var c2 = con.CreateCommand();
+            c2.CommandText = $"INSERT INTO store_instance_files VALUES ('{id}', 'blob1', 'copy')";
+            c2.ExecuteNonQuery();
+        }
+        return id;
+    }
+    long Count(string sql)
+    {
+        using var con = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={db};Pooling=False;Mode=ReadOnly");
+        con.Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = sql;
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+    bool HasRow(string inst, string rel) => Count($"select count(*) from instance_files where instance_id = '{inst}' and relative_path = '{rel}'") > 0;
+
+    // what a wrong clean-up left: the 1.21.11 version Modrinth had installed is gone, its record is not
+    Row("local:a", "resourcepacks/Lanterns v1.3.1 - 1.21.11.zip", missing: true, version: "L121", file: false);
+    Row("local:a", "resourcepacks/Lanterns v1.4.0 - 26.2+26.3.zip", version: "L263", updateTo: "L121");
+    Row("local:a", "shaderpacks/Gone.zip", missing: true, file: false);
+    Row("local:a", "resourcepacks/Fresh.zip", file: false);            // removed while the Modrinth App was closed
+    Row("local:a", "mods/some-mod.jar", missing: true, file: false);   // mods are never touched
+    Row("local:a", "resourcepacks/Here.zip", content: "here");
+    Row("local:a", "resourcepacks/Off.zip", file: false);
+    Write(Path.Combine(dirs[0], "resourcepacks", "Off.zip.disabled"), "off"); // switched off in the Modrinth App: not dead
+    Row("local:b", "resourcepacks/Here.zip", content: "here");
+    Row("legacy:C", "resourcepacks/Here.zip", content: "here");
+
+    var svc = NewService(d, dirs, ["resourcepacks"]);
+    var a = svc.Instances.Single(i => i.Name == "A");
+    Check(a.McVersion == "1.21.11" && a.Loader == "Fabric" && svc.Instances.Single(i => i.Name == "B").McVersion == "26.3",
+        $"Minecraft version and loader come from the Modrinth database ({a.VersionText})");
+    var dead = svc.FindModrinthDead();
+    Console.WriteLine("         dead: " + string.Join(", ", dead.Select(x => x.Rel)));
+    Check(dead.Count == 3 && dead.Any(x => x.Rel.Contains("1.21.11") && x.EntryId != null) && dead.Any(x => x.Rel == "shaderpacks/Gone.zip")
+          && dead.Any(x => x.Rel == "resourcepacks/Fresh.zip"), "records of vanished packs are found (with and without content entry)");
+    Check(!dead.Any(x => x.Rel.StartsWith("mods/")) && !dead.Any(x => x.Rel.Contains("Off.zip")) && !dead.Any(x => x.Rel.Contains("Here")),
+        "mods, switched-off packs and existing files are left alone");
+    svc.RefreshModrinth();
+    Check(svc.ModrinthDead == 3, "the count for the banner");
+
+    ModrinthDb.RunningOverride = () => true;
+    var refused = svc.RepairModrinth();
+    Check(refused.Removed == 0 && refused.Errors.Count == 1 && Count("select count(*) from instance_files") == 9, "nothing is changed while the Modrinth App is open");
+    ModrinthDb.RunningOverride = () => false;
+    var fixedRes = svc.RepairModrinth();
+    Check(fixedRes.Removed == 3 && fixedRes.Entries == 1 && fixedRes.Errors.Count == 0, $"repair: {fixedRes.Removed} records, {fixedRes.Entries} content entry removed");
+    Check(!HasRow("local:a", "resourcepacks/Lanterns v1.3.1 - 1.21.11.zip") && HasRow("local:a", "resourcepacks/Lanterns v1.4.0 - 26.2+26.3.zip")
+          && HasRow("local:a", "mods/some-mod.jar") && HasRow("local:a", "resourcepacks/Off.zip")
+          && Count("select count(*) from instance_content_update_checks") == 1 && Count("select count(*) from store_instance_files") == 2,
+        "only those records went, the update check of the remaining version stays");
+    Check(fixedRes.Backups.Count == 1 && File.ReadAllText(fixedRes.Backups[0]).Contains("Lanterns v1.3.1 - 1.21.11.zip"), "a copy of the removed records is kept");
+    using (var con = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={db};Pooling=False;Mode=ReadOnly"))
+    {
+        con.Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = "pragma integrity_check";
+        Check(cmd.ExecuteScalar() as string == "ok", "the database is intact afterwards");
+    }
+    svc.RefreshModrinth();
+    Check(svc.ModrinthDead == 0, "no banner any more");
+
+    // clean-up: keeps what the Modrinth App wants, then what is made for this Minecraft version
+    Row("local:a", "resourcepacks/Crops v1.3.zip", version: "C13", content: "c13");
+    Row("local:a", "resourcepacks/Crops v1.4.zip", version: "C14", updateTo: "C13", content: "c14");
+    Write(Path.Combine(dirs[2], "resourcepacks", "Ladders v1.2.1 - 1.21.11.zip"), "l121", t0);
+    Write(Path.Combine(dirs[2], "resourcepacks", "Ladders v1.2.2 - 26.3.zip"), "l263", t0.AddDays(1));
+    var groups = PackCleanup.Find(svc.Instances);
+    var crops = groups.Single(g => g.Pack.StartsWith("crops", StringComparison.OrdinalIgnoreCase));
+    var ladders = groups.Single(g => g.Instance.Name == "C" && g.Pack.StartsWith("ladders", StringComparison.OrdinalIgnoreCase));
+    Console.WriteLine($"         keep: {crops.Files.Single(f => f.Keep).Name} | {ladders.Files.Single(f => f.Keep).Name}");
+    Check(crops.Files.Single(f => f.Keep).Name == "Crops v1.3.zip" && crops.Files.Single(f => f.Keep).ModrinthWants, "clean-up keeps the version the Modrinth App wants, even if older");
+    Check(ladders.Files.Single(f => f.Keep).Name == "Ladders v1.2.1 - 1.21.11.zip" && ladders.Files.Single(f => !f.Keep).Fit == 0,
+        "clean-up keeps the version made for the instance's Minecraft version");
+    foreach (var f in new[] { "Crops v1.3.zip", "Crops v1.4.zip" }) File.Delete(Path.Combine(dirs[0], "resourcepacks", f));
+    foreach (var f in new[] { "Ladders v1.2.1 - 1.21.11.zip", "Ladders v1.2.2 - 26.3.zip" }) File.Delete(Path.Combine(dirs[2], "resourcepacks", f));
+    svc.RepairModrinth();
+
+    // a version switch in one instance (what a Modrinth update does) stays there
+    foreach (var i in new[] { 0, 1, 2 }) Write(Path.Combine(dirs[i], "resourcepacks", "Duck Totem v3.0 26.2.zip"), "duck3", t0);
+    svc.RunNow();
+    File.Delete(Path.Combine(dirs[0], "resourcepacks", "Duck Totem v3.0 26.2.zip"));
+    Write(Path.Combine(dirs[0], "resourcepacks", "Duck totem 1.21.5 v2.0.zip"), "duck2", t0.AddDays(2));
+    var sw = svc.RunNow().Single();
+    bool Has(int i, string n) => File.Exists(Path.Combine(dirs[i], "resourcepacks", n));
+    Check(sw.Deletes == 0 && Has(1, "Duck Totem v3.0 26.2.zip") && Has(2, "Duck Totem v3.0 26.2.zip") && !Has(1, "Duck totem 1.21.5 v2.0.zip")
+          && !Has(0, "Duck Totem v3.0 26.2.zip"), "a version switch in A deletes nothing in B and C, and its new version does not spread");
+    Check(svc.RunNow().All(r => !r.HasChanges) && !Has(0, "Duck Totem v3.0 26.2.zip"), "stays like that");
+
+    // a normal deletion still spreads, and the records in B and C go with it
+    File.Delete(Path.Combine(dirs[0], "resourcepacks", "Here.zip"));
+    svc.RunNow();
+    Check(!Has(1, "Here.zip") && !Has(2, "Here.zip") && !HasRow("local:b", "resourcepacks/Here.zip") && !HasRow("legacy:C", "resourcepacks/Here.zip"),
+        "InstanceSync removes the Modrinth records of the packs it deleted");
+    Check(HasRow("local:a", "resourcepacks/Here.zip"), "the record of the instance where you deleted it yourself is only repaired by the button");
+
+    // while the Modrinth App is open: later
+    Row("local:b", "resourcepacks/Later.zip", content: "later");
+    Row("legacy:C", "resourcepacks/Later.zip", content: "later");
+    Write(Path.Combine(dirs[0], "resourcepacks", "Later.zip"), "later");
+    svc.RunNow();
+    ModrinthDb.RunningOverride = () => true;
+    File.Delete(Path.Combine(dirs[0], "resourcepacks", "Later.zip"));
+    svc.RunNow();
+    Check(!Has(1, "Later.zip") && HasRow("local:b", "resourcepacks/Later.zip"), "while the Modrinth App is open its database is not touched");
+    ModrinthDb.RunningOverride = () => false;
+    svc.RunNow();
+    Check(!HasRow("local:b", "resourcepacks/Later.zip") && !HasRow("legacy:C", "resourcepacks/Later.zip"), "done after it is closed");
+    ModrinthDb.RunningOverride = null;
 }
 
 // =================================================================================================== 8 small helpers

@@ -20,6 +20,7 @@ public sealed class SyncService : IDisposable
     readonly Dictionary<string, (DateTime Due, string Trigger)> _due = new();
     readonly Dictionary<string, BigItem> _big = new(StringComparer.Ordinal);                 // state key → copies waiting for an OK
     List<DupGroup> _dups = [];
+    int _modrinthDead;
     readonly AutoResetEvent _wake = new(false);
     readonly List<FileSystemWatcher> _watchers = [];
     readonly List<LogEntry> _log = [];
@@ -76,6 +77,8 @@ public sealed class SyncService : IDisposable
     }
     /// <summary>Instances that hold several versions of one pack (without the ones the user chose to keep).</summary>
     public IReadOnlyList<DupGroup> Duplicates { get { lock (_lock) return _dups.ToList(); } }
+    /// <summary>Records of vanished pack files in the Modrinth App database (they can block Modrinth updates).</summary>
+    public int ModrinthDead { get { lock (_lock) return _modrinthDead; } }
     public IReadOnlyList<LogEntry> RecentLog { get { lock (_lock) return _log.ToList(); } }
     public bool IsInstanceRunning(Instance i) { lock (_lock) return _running.Contains(i.Id); }
     public DateTime? LastSync { get; private set; }
@@ -94,7 +97,7 @@ public sealed class SyncService : IDisposable
         RebuildWatchers();
         var cfg = Config;
         Log(LogLevel.Info, Loc.T("log.started", SelectedInstances(cfg).Count, cfg.ActiveItems().Count));
-        RefreshDuplicates();
+        Task.Run(RefreshDuplicates); // reads packs and the Modrinth database: not on the window's thread
         PurgeTrash();
         Queue(All, 1500, "start");
         _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "InstanceSync worker" };
@@ -177,6 +180,98 @@ public sealed class SyncService : IDisposable
             _dups = found;
         }
         if (changed) Changed?.Invoke();
+        RefreshModrinth();
+    }
+
+    // ------------------------------------------------------------------------------------------- Modrinth App database
+
+    /// <summary>Counts the records of vanished pack files in the Modrinth App database.</summary>
+    public void RefreshModrinth()
+    {
+        int n;
+        try { n = ModrinthDb.FindDead(Instances).Count; }
+        catch { return; }
+        bool changed;
+        lock (_lock) { changed = n != _modrinthDead; _modrinthDead = n; }
+        if (changed) Changed?.Invoke();
+    }
+
+    public List<ModrinthDeadRow> FindModrinthDead() => ModrinthDb.FindDead(Instances);
+
+    /// <summary>
+    /// Removes the records of vanished pack files from the Modrinth App database, in every Modrinth instance.
+    /// Only while the Modrinth App is closed; what is removed is kept as JSON in the backups folder.
+    /// </summary>
+    public ModrinthFixResult RepairModrinth()
+    {
+        ModrinthFixResult res;
+        lock (_runLock)
+        {
+            if (ModrinthDb.AppRunning())
+            {
+                res = new ModrinthFixResult();
+                res.Errors.Add(Loc.T("modrinth.running"));
+                return res;
+            }
+            res = ModrinthDb.RemoveDead(ModrinthDb.FindDead(Instances), ModrinthBackupDir);
+            lock (_lock) _state.ModrinthGone.Clear();
+            _state.Save(AppPaths.StateFile);
+        }
+        foreach (var e in res.Errors) Log(LogLevel.Warn, Loc.T("log.modrinthFailed", e));
+        if (res.Removed > 0)
+            Log(LogLevel.Success, Loc.T("log.modrinthFixed", res.Removed,
+                string.Join(", ", res.PerInstance.OrderByDescending(p => p.Value).Select(p => $"{p.Key} ({p.Value})"))));
+        RefreshModrinth();
+        Changed?.Invoke();
+        return res;
+    }
+
+    static string ModrinthBackupDir => Path.Combine(AppPaths.BackupDir, "modrinth");
+
+    /// <summary>Remembers a pack file InstanceSync took out of a Modrinth instance, for <see cref="TidyModrinth"/>.</summary>
+    void NoteRemoved(Instance inst, string relFromGameDir)
+    {
+        if (!ModrinthDb.Tracks(inst, relFromGameDir)) return;
+        var rel = relFromGameDir.Replace('\\', '/').ToLowerInvariant();
+        lock (_lock)
+        {
+            if (!_state.ModrinthGone.TryGetValue(inst.Id, out var list)) _state.ModrinthGone[inst.Id] = list = [];
+            if (!list.Contains(rel)) list.Add(rel);
+        }
+    }
+
+    /// <summary>
+    /// Removes the Modrinth App records of pack files InstanceSync took out, so a later update in the Modrinth App
+    /// does not fail with "the updated filename belongs to another content item". Waits while the app is open.
+    /// </summary>
+    void TidyModrinth(RunWriter? writer)
+    {
+        Dictionary<string, HashSet<string>> gone;
+        lock (_lock)
+        {
+            if (_state.ModrinthGone.Count == 0) return;
+            gone = _state.ModrinthGone.ToDictionary(kv => kv.Key, kv => kv.Value.ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
+        }
+        if (ModrinthDb.AppRunning())
+        {
+            var n = gone.Values.Sum(v => v.Count);
+            if (FirstNotice("modrinthWait|" + n)) Log(LogLevel.Info, Loc.T("log.modrinthWait", n));
+            return;
+        }
+        var rows = ModrinthDb.FindDead(Instances, (i, rel) => gone.TryGetValue(i.Id, out var set) && set.Contains(rel));
+        var res = ModrinthDb.RemoveDead(rows, ModrinthBackupDir);
+        if (res.Errors.Count > 0)
+        {
+            foreach (var e in res.Errors) Log(LogLevel.Warn, Loc.T("log.modrinthFailed", e));
+            return; // try again after the next run
+        }
+        lock (_lock) _state.ModrinthGone.Clear();
+        if (res.Removed > 0)
+        {
+            var text = Loc.T("log.modrinthTidy", res.Removed, string.Join(", ", res.PerInstance.Keys));
+            writer?.Note(text, error: false);
+            Log(LogLevel.Info, text);
+        }
     }
 
     /// <summary>
@@ -208,6 +303,7 @@ public sealed class SyncService : IDisposable
                         Path = f.Path, Rel = shown, Size = f.Size, TrashId = e.Id,
                     };
                     writer.Add(jop, f.Instance.Id);
+                    NoteRemoved(f.Instance, shown);
                     // forget it only for this instance (and instances in the same folder)
                     if (_state.Items.TryGetValue(stateKey, out var st))
                     {
@@ -229,6 +325,7 @@ public sealed class SyncService : IDisposable
                     Log(LogLevel.Warn, text);
                 }
             }
+            TidyModrinth(writer);
             _state.Save(AppPaths.StateFile);
             writer.Finish("done", 0, FreeSpaces(list.Select(f => f.Instance).DistinctBy(i => i.Id)));
         }
@@ -368,6 +465,7 @@ public sealed class SyncService : IDisposable
                     Cancel = _runCts.Token,
                     FreeSpace = Free,
                     BigLimit = UserTriggers.Contains(trigger) || cfg.ConfirmAboveMb <= 0 ? long.MaxValue : cfg.ConfirmAboveMb * 1024L * 1024L,
+                    Removed = NoteRemoved,
                 };
                 for (int i = 0; i < items.Count; i++)
                 {
@@ -407,6 +505,9 @@ public sealed class SyncService : IDisposable
                     _state.Save(AppPaths.StateFile); // after every item, so a stop or crash keeps what is done
                 }
                 if (ctx.Halted) stopped = true;
+                try { TidyModrinth(writer); }
+                catch (Exception ex) { Log(LogLevel.Warn, Loc.T("log.modrinthFailed", ex.Message)); }
+                _state.Save(AppPaths.StateFile);
                 LastSync = DateTime.Now;
             }
             finally

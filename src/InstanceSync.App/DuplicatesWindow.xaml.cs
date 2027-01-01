@@ -15,10 +15,13 @@ public sealed class DupRowVm : Vm
 
     readonly bool _newer;
 
-    public DupRowVm(DupFile f, bool newerThanKept, Action changed)
+    readonly bool _worseFit;
+
+    public DupRowVm(DupFile f, bool newerThanKept, Action changed, bool worseFit = false)
     {
         File = f;
         _newer = newerThanKept;
+        _worseFit = worseFit;
         _changed = changed;
         _checked = !f.Keep;
     }
@@ -26,7 +29,13 @@ public sealed class DupRowVm : Vm
     public DupFile File { get; }
     public string Name => File.Name;
     public string Path => File.Path;
-    public string Tag => Loc.T(File.Active ? "dups.active" : File.Keep ? "dups.newest" : _newer ? "dups.newerInactive" : "dups.old");
+    public string Tag =>
+        File.Active ? Loc.T("dups.active")
+        : File.Keep && File.ModrinthWants ? Loc.T("dups.modrinth")
+        : File.Keep && File.Fit == 3 ? Loc.T("dups.fits", File.Instance.McVersion ?? "")
+        : File.Keep ? Loc.T("dups.newest")
+        : _worseFit ? Loc.T("dups.otherMc")
+        : Loc.T(_newer ? "dups.newerInactive" : "dups.old");
     public Brush TagBrush => Ui.Res<Brush>(File.Keep ? "Accent" : "Faint");
     public string Date => File.Modified.ToString(Loc.I.Language == "en" ? "MM'/'dd'/'yyyy" : "dd.MM.yyyy");
     public string Size => PathUtil.FormatBytes(File.Size);
@@ -70,7 +79,8 @@ public partial class DuplicatesWindow : Window
         _groups = _svc.Duplicates.Select(g => new DupGroupVm
         {
             Group = g,
-            Rows = g.Files.Select(f => new DupRowVm(f, !f.Keep && g.Files.Where(k => k.Keep).All(k => PackVersions.Compare(f.Version, k.Version) > 0), UpdateSum)).ToList(),
+            Rows = g.Files.Select(f => new DupRowVm(f, !f.Keep && g.Files.Where(k => k.Keep).All(k => PackVersions.Compare(f.Version, k.Version) > 0), UpdateSum,
+                worseFit: !f.Keep && g.Files.Where(k => k.Keep).All(k => k.Fit > f.Fit))).ToList(),
         }).ToList();
         List.ItemsSource = _groups;
         EmptyText.Visibility = _groups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -92,6 +102,12 @@ public partial class DuplicatesWindow : Window
         IsEnabled = false;
         await Task.Run(_svc.RefreshDuplicates);
         IsEnabled = true;
+        Load();
+    }
+
+    async void Modrinth_Click(object sender, RoutedEventArgs e)
+    {
+        await ModrinthRepair.Run(this, _svc);
         Load();
     }
 

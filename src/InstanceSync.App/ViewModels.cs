@@ -327,6 +327,7 @@ public sealed class MainVm : Vm
     public string DupsText { get => _dupsText; private set => Set(ref _dupsText, value); }
     /// <summary>Set by the window: opens the double-version list.</summary>
     public Action? ShowDuplicates { get; init; }
+    public Action? RepairModrinth { get; init; }
     /// <summary>Set by the window: preview of the big copy that waits.</summary>
     public Action? PreviewBig { get; init; }
 
@@ -533,6 +534,16 @@ public sealed class MainVm : Vm
                 Strong = Ui.Res<Brush>("Info"),
             });
         }
+        var dead = _svc.ModrinthDead;
+        if (dead > 0)
+            Banners.Add(new BannerVm
+            {
+                Text = Loc.T("banner.modrinth", dead),
+                PrimaryText = Loc.T("banner.modrinthFix"),
+                Primary = () => RepairModrinth?.Invoke(),
+                Soft = Ui.Res<Brush>("WarnSoft"),
+                Strong = Ui.Res<Brush>("Warn"),
+            });
         if (_saved.Paused)
             Banners.Add(new BannerVm
             {

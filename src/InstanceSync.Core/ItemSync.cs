@@ -32,6 +32,8 @@ public sealed class SyncContext
     public bool Stopping => Halted || Cancel.IsCancellationRequested;
     /// <summary>More than this many bytes in one run wait for the user's OK (long.MaxValue = never ask).</summary>
     public long BigLimit { get; init; } = long.MaxValue;
+    /// <summary>A file was taken out of an instance (instance, path below the game folder).</summary>
+    public Action<Instance, string>? Removed { get; init; }
     /// <summary>Bytes this run already copies (or is allowed to copy).</summary>
     public long BigUsed { get; set; }
 }
@@ -262,7 +264,7 @@ public static class ItemSync
             AllowMassDelete = r => ctx.AllowMassDelete(stateKey, r.Id),
         });
         result.Held.AddRange(res.Held);
-        if (item.Id is "resourcepacks" or "shaderpacks") KeepOneVersion(ctx, result, relRoot, res, scans);
+        if (item.Id is "resourcepacks" or "shaderpacks") KeepOneVersion(ctx, result, relRoot, res, scans, st);
 
         int opsTotal = 0, copyFiles = 0;
         long bytesTotal = 0, copyBytes = 0;
@@ -345,6 +347,7 @@ public static class ItemSync
                             jop.Type = JournalOpType.Delete;
                             jop.TrashId = e.Id;
                         }
+                        ctx.Removed?.Invoke(t.Instance, shown);
                         PathUtil.RemoveEmptyParents(Path.GetDirectoryName(path)!, troot);
                         ctx.Journal?.Add(jop, t.Id);
                         op.Ok = true;
@@ -458,8 +461,9 @@ public static class ItemSync
     /// not done, so the next run skips it again and nothing is ever deleted because of it.
     /// </summary>
     static void KeepOneVersion(SyncContext ctx, ItemResult result, string relRoot, DecideResult res,
-        Dictionary<string, Dictionary<string, FileEntry>> scans)
+        Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st)
     {
+        SwitchStaysLocal(res, scans, st);
         var deleted = new HashSet<(string, string)>();
         foreach (var d in res.Decisions)
             foreach (var op in d.Ops)
@@ -508,8 +512,11 @@ public static class ItemSync
             var have = stays[target].GetValueOrDefault(family);
             if (have == null || have.Count == 0)
             {
-                // nothing of this pack there yet: only the newest version comes
-                keep = list.OrderByDescending(x => x.Version, byVersion).ThenByDescending(x => x.Time).First().Top;
+                // nothing of this pack there yet: only one version comes, the one made for the instance's Minecraft
+                // version if the names tell, else the newest
+                var mc = list[0].Op.Target.Instance.McVersion;
+                keep = list.OrderByDescending(x => PackVersions.McFit(x.Top, mc)).ThenByDescending(x => x.Version, byVersion)
+                    .ThenByDescending(x => x.Time).First().Top;
             }
             var counted = new HashSet<string>(StringComparer.Ordinal);
             foreach (var x in list)
@@ -524,6 +531,45 @@ public static class ItemSync
                     result.Line(Loc.T("line.otherVersion", Path.Combine(relRoot, x.Shown), x.Op.Target.Instance.Name, other));
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// A pack version that disappears from an instance which still has another version of the same pack (an update
+    /// in the launcher, for example the Modrinth App switching "Pack 26.3" to "Pack 1.21.11") is a change of that
+    /// instance only: the other instances keep their version, nothing is deleted there.
+    /// </summary>
+    static void SwitchStaysLocal(DecideResult res, Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st)
+    {
+        // pack families each instance has now (top-level entries)
+        var families = new Dictionary<string, Dictionary<string, HashSet<string>>>();
+        foreach (var (id, scan) in scans)
+        {
+            var fams = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            foreach (var key in scan.Keys)
+            {
+                var top = TopOf(key);
+                if (PackVersions.Of(top) is not { } f) continue;
+                if (!fams.TryGetValue(f.Name, out var tops)) fams[f.Name] = tops = new(StringComparer.Ordinal);
+                tops.Add(top);
+            }
+            families[id] = fams;
+        }
+        foreach (var d in res.Decisions)
+        {
+            if (d.NewValue != null || !d.Ops.Any(o => o.Type == OpType.Delete)) continue;
+            if (!st.Base.TryGetValue(d.Key, out var baseVal) || baseVal == null) continue;
+            var top = TopOf(d.Key);
+            if (PackVersions.Of(top) is not { } fam) continue;
+            // the instances that deleted it: had it last time, do not have it now
+            var deleters = scans.Keys.Where(id => !scans[id].ContainsKey(d.Key) &&
+                                                  st.Seen.TryGetValue(id, out var seen) && seen.ContainsKey(d.Key)).ToList();
+            if (deleters.Count == 0) continue;
+            var switched = deleters.All(id => families[id].TryGetValue(fam.Name, out var tops) && tops.Any(t => t != top));
+            if (!switched) continue;
+            d.NewValue = baseVal;
+            d.Source = d.Ops.Select(o => o.Target).FirstOrDefault(t => t.Current!.TryGetValue(d.Key, out var v) && v == baseVal);
+            d.Ops.Clear();
         }
     }
 
