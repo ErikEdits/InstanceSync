@@ -1036,6 +1036,9 @@ Console.WriteLine("\n[16] Clean up double pack versions");
     Check(svc.Journal.Runs.Any(r => r.Trigger == "cleanup" && r.Deleted == 6 && r.CanUndo), "the clean-up is in the history and can be undone");
     var after = svc.RunNow();
     Check(after.All(r => !r.HasChanges), "next sync: the removed versions are not deleted elsewhere and do not come back");
+    Check(after.Sum(r => r.Failed) == 0, $"… and no errors for versions no instance has any more ({after.Sum(r => r.Failed)} failed)");
+    var stPacks = SyncState.Load(AppPaths.StateFile).Items[SyncItemDef.ShaderPacks.StateKey(SyncItemDef.ShaderPacks.Paths[0])];
+
     Check(Light(2) == "LIGHT-Shaders-1.9.0.zip" && File.Exists(Path.Combine(dirs[0], "shaderpacks", "Folder Pack 2.1", "shaders", "a.fsh")), "C still has 1.9.0, the folder pack stays");
 
     // undo the clean-up: the old versions come back, nothing else changes
@@ -1048,6 +1051,33 @@ Console.WriteLine("\n[16] Clean up double pack versions");
     var keepGroup = svc.Duplicates.First(g => g.Instance.Name == "B");
     svc.KeepDuplicates(keepGroup);
     Check(svc.Duplicates.All(g => g.Key != keepGroup.Key) && svc.Config.KeepDuplicates.Contains(keepGroup.Key), "\"keep all\" hides that pack for good");
+}
+{
+    // every instance cleans up the same old version: the sync must not try to bring it back from nowhere
+    var (_, d) = NewEnv("cleanup-all");
+    var dirs = Modrinth(d, "A", "B", "C");
+    string R(int i, string rel) => Path.Combine(dirs[i], "resourcepacks", rel);
+    Write(R(0, "Pack_v3.5.1.zip.disabled"), "pack 3.5.1", t0);
+    Write(R(0, "Pack_v3.6.zip"), "pack 3.6 new", t0.AddMinutes(5));
+    var svc = NewService(d, dirs, ["resourcepacks"], c => c.PacksMatchVersion = false);
+    svc.RunNow();
+    // the other instances got the new version only; give them the old one too, like an older InstanceSync did
+    foreach (var i in new[] { 1, 2 }) { File.Copy(R(0, "Pack_v3.5.1.zip.disabled"), R(i, "Pack_v3.5.1.zip.disabled")); File.SetLastWriteTimeUtc(R(i, "Pack_v3.5.1.zip.disabled"), t0); }
+    svc.RunNow();
+    svc.RefreshDuplicates();
+    var old = svc.Duplicates.SelectMany(g => g.Files).Where(f => !f.Keep).ToList();
+    Check(old.Count == 3 && old.All(f => f.Name == "Pack_v3.5.1.zip.disabled"), $"the old version is found in all three ({old.Count})");
+    svc.RemoveDuplicates(old);
+    var runs = svc.RunNow();
+    Check(runs.Sum(r => r.Failed) == 0 && runs.All(r => !r.HasChanges), $"next sync: no errors, nothing copied ({runs.Sum(r => r.Failed)} failed)");
+    var st = SyncState.Load(AppPaths.StateFile).Items[SyncItemDef.ResourcePacks.StateKey(SyncItemDef.ResourcePacks.Paths[0])];
+    Check(!st.Base.TryGetValue("pack_v3.5.1.zip.disabled", out var gone) || gone == null, "a version no instance has any more counts as removed (and is forgotten)");
+    Check(svc.RunNow().All(r => !r.HasChanges && r.Failed == 0) && dirs.All(x => File.Exists(Path.Combine(x, "resourcepacks", "Pack_v3.6.zip"))),
+        "and it stays quiet, the new version stays everywhere");
+    // put it back by hand in one instance: it is a new pack again and is synced as usual
+    File.Copy(svc.Trash.Entries.First(e => e.RelPath.Contains("3.5.1")).TrashPath, R(1, "Pack_v3.5.1.zip.disabled"));
+    svc.RunNow();
+    Check(File.Exists(R(1, "Pack_v3.5.1.zip.disabled")), "put back by hand: it stays in that instance");
 }
 
 // =================================================================================================== 17 notifications

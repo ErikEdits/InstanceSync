@@ -278,6 +278,7 @@ public static class ItemSync
             AllowMassDelete = r => ctx.AllowMassDelete(stateKey, r.Id),
         });
         result.Held.AddRange(res.Held);
+        DropSourceless(res, replicas);
         var downloads = packs ? KeepOneVersion(ctx, result, item, relRoot, res, replicas, roots, scans, st) : [];
 
         int opsTotal = 0, copyFiles = 0;
@@ -379,7 +380,11 @@ public static class ItemSync
                     continue;
                 }
 
-                if (d.Source == null || !scans[d.Source.Id].TryGetValue(d.Key, out var sEntry)) { result.Failed++; continue; }
+                if (d.Source == null || !scans[d.Source.Id].TryGetValue(d.Key, out var sEntry))
+                {
+                    NoSource(ctx, result, item, Path.Combine(relRoot, d.Key), t.Instance);
+                    continue;
+                }
                 {
                     var rel = tEntry?.Rel ?? sEntry.Rel;
                     var shown = Path.Combine(relRoot, rel);
@@ -962,6 +967,30 @@ public static class ItemSync
         var text = sharing
             ? Loc.T("log.inUse", ItemName(item), rel, inst.Name)
             : Loc.T("log.failed", ItemName(item), rel, inst.Name, ex.Message);
+        ctx.Journal?.Note(text, error: true);
+        if (ctx.FirstNotice("fail|" + text)) ctx.Log?.Invoke(LogLevel.Warn, text);
+    }
+
+    /// <summary>
+    /// The agreed version of a file that no instance has any more: there is nothing to copy from. That happens when
+    /// each instance that had it removed it in a way that stays local (the clean-up, a version switch in the launcher).
+    /// Gone everywhere → it counts as removed; otherwise the instances keep what they have.
+    /// </summary>
+    static void DropSourceless(DecideResult res, IReadOnlyList<Replica> replicas)
+    {
+        foreach (var d in res.Decisions)
+        {
+            if (d.NewValue == null || d.Source != null || !d.Ops.Any(o => o.Type == OpType.Write)) continue;
+            d.Ops.RemoveAll(o => o.Type == OpType.Write);
+            if (replicas.All(r => r.Current != null && !r.Current.ContainsKey(d.Key))) d.NewValue = null;
+        }
+    }
+
+    /// <summary>A file that should be copied but whose source is gone: counted and written to the log.</summary>
+    static void NoSource(SyncContext ctx, ItemResult result, SyncItemDef item, string shown, Instance target)
+    {
+        result.Failed++;
+        var text = Loc.T("log.noSource", ItemName(item), shown, target.Name);
         ctx.Journal?.Note(text, error: true);
         if (ctx.FirstNotice("fail|" + text)) ctx.Log?.Invoke(LogLevel.Warn, text);
     }
@@ -1559,6 +1588,7 @@ public static class ItemSync
             MassDeleteMin = 3,
         });
         result.Held.AddRange(res.Held);
+        DropSourceless(res, replicas);
 
         int opsTotal = 0;
         long bytesTotal = 0;
@@ -1617,7 +1647,7 @@ public static class ItemSync
                     continue;
                 }
 
-                if (d.Source == null || !worlds[d.Source.Id].TryGetValue(d.Key, out var sw)) { result.Failed++; continue; }
+                if (d.Source == null || !worlds[d.Source.Id].TryGetValue(d.Key, out var sw)) { NoSource(ctx, result, item, d.Key, t.Instance); continue; }
                 var name = tw?.Name ?? sw.Name;
                 result.Copies++;
                 result.Bytes += sw.Size;
