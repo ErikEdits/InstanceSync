@@ -59,6 +59,24 @@ if (args.Length > 0 && args[0] == "--packs-real")
     return 0;
 }
 
+if (args.Length > 0 && args[0] == "--wrong-real")
+{
+    // Read-only: what the clean-up window would list as "for another Minecraft version" with the real setup
+    // (asks Modrinth with the pack hashes, no cache file, nothing replaced or written).
+    Console.OutputEncoding = Encoding.UTF8;
+    var cfg = System.Text.Json.JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(AppPaths.ConfigFile))!;
+    var all = LauncherScanner.Scan(SystemDirs.Current(), cfg.CustomInstanceDirs);
+    var chosen = all.Where(i => cfg.SelectedInstances.Contains(i.Id)).ToList();
+    var look = new PackLookup(new ModrinthHttp(), null);
+    var sw = Stopwatch.StartNew();
+    var scan = PackCleanup.FindWrong(chosen, look);
+    foreach (var w in scan.Packs)
+        Console.WriteLine($"  {w.Instance.Name,-14} {w.Instance.McVersion,-8} {w.Folder}\\{w.Name}  [{string.Join(",", w.Current.GameVersions)}]  → " +
+                          (w.Fit != null ? $"{w.Fit.File.FileName} ({w.Fit.File.Size / 1024} KB)" : "none on Modrinth") + (w.Active ? "  (active)" : ""));
+    Console.WriteLine($"\n{scan.Packs.Count} listed ({scan.Packs.Count(w => w.Fit != null)} replaceable) of {scan.Checked} zip files, {sw.ElapsedMilliseconds} ms, offline: {scan.Offline}");
+    return 0;
+}
+
 if (args.Length > 0 && args[0] == "--modrinth-api")
 {
     // The real Modrinth API with one public pack (Better Lanterns v1.3.1 for 1.21.11), nothing from this PC.
@@ -182,7 +200,9 @@ if (args.Length > 1 && args[0] == "--make-demo")
             CREATE TABLE instance_content_entries (id TEXT NOT NULL PRIMARY KEY, instance_id TEXT NOT NULL, content_set_id TEXT NOT NULL, file_id TEXT NULL,
                 project_type TEXT NOT NULL, project_id TEXT NULL, version_id TEXT NULL, source_kind TEXT NOT NULL, added_at INTEGER NOT NULL, modified_at INTEGER NOT NULL);
             CREATE TABLE instance_content_update_checks (content_entry_id TEXT NOT NULL PRIMARY KEY, update_channel TEXT NOT NULL, update_version_id TEXT NULL, checked_at INTEGER NOT NULL);
-            INSERT INTO instances VALUES ('legacy:OPSUCHT (4)', 'OPSUCHT (4)', NULL, 'BUilding'), ('legacy:OPSUCHT (6)', 'OPSUCHT (6)', NULL, 'OPSUCHT');
+            INSERT INTO instances VALUES ('legacy:OPSUCHT (4)', 'OPSUCHT (4)', NULL, 'BUilding'), ('legacy:OPSUCHT (6)', 'OPSUCHT (6)', NULL, 'OPSUCHT'),
+                ('legacy:OPSUCHT (10)', 'OPSUCHT (10)', 'set:10', 'OPSUCHT 26');
+            INSERT INTO instance_content_sets VALUES ('set:10', 'legacy:OPSUCHT (10)', '26.3', 'fabric');
             INSERT INTO instance_files VALUES
                 ('f1', 'legacy:OPSUCHT (4)', 'resourcepacks/Better Lanterns v1.3.1 - 1.21.11.zip', 'Better Lanterns v1.3.1 - 1.21.11.zip', 1, 's', 1, 1, 0, 0),
                 ('f2', 'legacy:OPSUCHT (4)', 'shaderpacks/VertaLuxV7.zip', 'VertaLuxV7.zip', 1, 's', 1, 1, 0, 0),
@@ -190,6 +210,36 @@ if (args.Length > 1 && args[0] == "--make-demo")
             INSERT INTO instance_content_entries VALUES ('e1', 'legacy:OPSUCHT (4)', 'set', 'f1', 'resourcepack', 'p', 'v', 'local', 0, 0);
             """;
         cmd.ExecuteNonQuery();
+    }
+
+    // a fake Modrinth for the demo PC (used by the app because it lies in the fake root): OPSUCHT (10) plays 26.3 but has
+    // two 1.21.11 packs, one of them has a 26.3 version
+    {
+        var fakeMr = Path.Combine(pc, "modrinth-fake");
+        Directory.CreateDirectory(fakeMr);
+        var cat = new List<string>();
+        void Pub(string project, string file, string[] mcs, int daysAgo)
+        {
+            var path = Path.Combine(fakeMr, file);
+            File.WriteAllBytes(path, Encoding.UTF8.GetBytes(file + new string('#', 30000 + file.Length * 97)));
+            cat.Add(System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["id"] = project + daysAgo, ["project_id"] = project, ["name"] = file, ["game_versions"] = mcs, ["loaders"] = new[] { "minecraft" },
+                ["date_published"] = now.AddDays(-daysAgo).ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                ["files"] = new[] { new Dictionary<string, object> { ["url"] = file, ["filename"] = file, ["primary"] = true, ["size"] = new FileInfo(path).Length,
+                    ["hashes"] = new Dictionary<string, string> { ["sha1"] = ModrinthApis.Sha1Of(path), ["sha512"] = ModrinthApis.Sha512Of(path) } } },
+            }));
+        }
+        Pub("lant", "Better Lanterns v1.3.1 - 1.21.11.zip", ["1.21.11"], 40);
+        Pub("lant", "Better Lanterns v1.4.0 - 26.2+26.3.zip", ["26.2", "26.3"], 6);
+        Pub("ladders", "3D Ladders v1.2.1 - 1.21.11.zip", ["1.21.9", "1.21.10", "1.21.11"], 50);
+        File.WriteAllText(Path.Combine(fakeMr, "catalog.json"), "[" + string.Join(",", cat) + "]");
+        foreach (var f in new[] { "Better Lanterns v1.3.1 - 1.21.11.zip", "3D Ladders v1.2.1 - 1.21.11.zip" })
+        {
+            var dst = Path.Combine(mr, "OPSUCHT (10)", "resourcepacks", f);
+            File.Copy(Path.Combine(fakeMr, f), dst);
+            File.SetLastWriteTimeUtc(dst, now.AddDays(-9));
+        }
     }
 
     var sel = new[] { mc, Path.Combine(mr, "OPSUCHT (4)"), Path.Combine(mr, "OPSUCHT (6)"), Path.Combine(mr, "OPSUCHT (10)") };
@@ -1526,6 +1576,154 @@ Console.WriteLine("\n[21] Packs for other Minecraft versions: right version from
     PackFormats.Reset();
     Check(PackFormats.For("26.9") == new PackFormat(120, 0) && PackFormats.For("26.9", data: true) == new PackFormat(150, 0),
         "pack format of a version that is not in the table: read from its game jar");
+    Environment.SetEnvironmentVariable("INSTANCESYNC_MODRINTH_FAKE", null);
+}
+
+Console.WriteLine("\n[22] Clean-up: packs for another Minecraft version replaced by the right one from Modrinth");
+{
+    // the pack list of options.txt, written like Minecraft (Gson)
+    Check(PackCleanup.PackListJson(["vanilla", "file/A & B = C's <x>.zip", "file/Ä \"q\""]) ==
+          "[\"vanilla\",\"file/A \\u0026 B \\u003d C\\u0027s \\u003cx\\u003e.zip\",\"file/Ä \\\"q\\\"\"]", "pack list written with Minecraft's escapes");
+
+    var (fake, d) = NewEnv("wrongmc");
+    var dirs = Modrinth(d, "A", "B", "C");
+    using (var con = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(d.AppData, "ModrinthApp", "app.db")};Pooling=False"))
+    {
+        con.Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE instances (id TEXT NOT NULL, path TEXT NOT NULL, applied_content_set_id TEXT NULL, name TEXT NOT NULL, PRIMARY KEY (id));
+            CREATE TABLE instance_content_sets (id TEXT NOT NULL, instance_id TEXT NOT NULL, game_version TEXT NOT NULL, loader TEXT NOT NULL, PRIMARY KEY (id));
+            INSERT INTO instances VALUES ('local:a', 'A', 'set:a', 'A'), ('local:b', 'B', 'set:b', 'B'), ('local:c', 'C', 'set:c', 'C');
+            INSERT INTO instance_content_sets VALUES ('set:a', 'local:a', '1.21.11', 'fabric'), ('set:b', 'local:b', '26.3', 'fabric'), ('set:c', 'local:c', '26.3', 'fabric');
+            """;
+        cmd.ExecuteNonQuery();
+    }
+    var mr = Path.Combine(fake, "modrinth");
+    Directory.CreateDirectory(mr);
+    var catalog = new List<string>();
+    void Publish(string project, string id, string file, string content, string[] mcs, string loader, DateTime published, string? stored = null)
+    {
+        var path = Path.Combine(mr, stored ?? file);
+        File.WriteAllBytes(path, Encoding.UTF8.GetBytes(content + new string('.', 40)));
+        catalog.Add(System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["id"] = id, ["project_id"] = project, ["name"] = id, ["game_versions"] = mcs, ["loaders"] = new[] { loader },
+            ["date_published"] = published.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+            ["files"] = new[] { new Dictionary<string, object> { ["url"] = stored ?? file, ["filename"] = file, ["primary"] = true, ["size"] = new FileInfo(path).Length,
+                ["hashes"] = new Dictionary<string, string> { ["sha1"] = ModrinthApis.Sha1Of(path), ["sha512"] = ModrinthApis.Sha512Of(path) } } },
+        }));
+    }
+    const string L1 = "Better Lanterns v1.3.1 - 1.21.11.zip", L2 = "Better Lanterns v1.4.0 - 26.2+26.3.zip", O1 = "Only Pack 1.0 - 1.21.11.zip";
+    const string S0 = "Shiny Shader 1.0.zip", S1 = "Shiny Shader 1.1.zip";
+    Publish("lant", "lant-1.21.11", L1, "lanterns 1.21.11", ["1.21.11"], "minecraft", t0.AddDays(-30));
+    Publish("lant", "lant-26.3", L2, "lanterns 26.3", ["26.2", "26.3"], "minecraft", t0.AddDays(-5));
+    Publish("only", "only-1", O1, "only", ["1.21.11"], "minecraft", t0.AddDays(-20));
+    Publish("shiny", "shiny-1.0", S0, "shiny 1.0", ["1.21.11"], "iris", t0.AddDays(-20));
+    Publish("shiny", "shiny-1.1", S1, "shiny 1.1", ["26.3"], "iris", t0.AddDays(-3));
+    // two versions under the same file name
+    const string LS = "Low Shield.zip", LS26 = "Low Shield (26.3).zip";
+    Publish("low", "low-1.21", LS, "low shield for 1.21", ["1.21.11"], "minecraft", t0.AddDays(-40), stored: "low-1.21.zip");
+    Publish("low", "low-26", LS, "low shield for 26", ["26.3"], "minecraft", t0.AddDays(-4), stored: "low-26.zip");
+    File.WriteAllText(Path.Combine(mr, "catalog.json"), "[" + string.Join(",", catalog) + "]");
+    Environment.SetEnvironmentVariable("INSTANCESYNC_MODRINTH_FAKE", mr);
+
+    string P(int i, string folder, string name = "") => Path.Combine(dirs[i], folder, name);
+    void Put(string file, int i, string folder = "resourcepacks", string? stored = null)
+    {
+        Directory.CreateDirectory(P(i, folder));
+        File.Copy(Path.Combine(mr, stored ?? file), P(i, folder, file));
+        File.SetLastWriteTimeUtc(P(i, folder, file), t0);
+    }
+    // what an older InstanceSync left: B (26.3) got the 1.21.11 files of A; C has both lantern versions
+    Put(L1, 0); Put(O1, 0); Put(S0, 0, "shaderpacks");
+    Put(L1, 1); Put(O1, 1); Put(S0, 1, "shaderpacks");
+    Put(L1, 2); Put(L2, 2);
+    Put(LS, 0, stored: "low-1.21.zip"); Put(LS, 1, stored: "low-1.21.zip");
+    var packLines = $"resourcePacks:[\"vanilla\",\"file/{L1}\",\"file/{O1}\"]\nincompatibleResourcePacks:[\"file/{L1}\"]\n";
+    Write(P(0, "", "options.txt"), "version:4671\n" + packLines + "fov:0.5\n", t0);
+    Write(P(1, "", "options.txt"), "version:4671\n" + packLines + "fov:0.5\n", t0);
+    Write(P(1, "config", "iris.properties"), "enableShaders=true\nshaderPack=Shiny Shader 1.0.zip\n", t0);
+
+    var svc = NewService(d, dirs, ["resourcepacks", "options"]);
+    var fakeApi = (ModrinthFolderApi)svc.Modrinth.Api;
+    var inst = svc.Instances.Where(i => dirs.Contains(i.GameDir, StringComparer.OrdinalIgnoreCase)).ToDictionary(i => Path.GetFileName(i.GameDir));
+    svc.RunNow();
+    string Names(int i, string folder = "resourcepacks") =>
+        string.Join(" | ", Directory.EnumerateFileSystemEntries(P(i, folder)).Select(Path.GetFileName).Order(StringComparer.OrdinalIgnoreCase));
+    Check(Names(1) == $"{L1} | {LS} | {O1}", "the sync leaves files that are already there alone (B keeps its 1.21.11 files)");
+    Check(Names(2) == $"{L1} | {L2} | {LS26}" && File.ReadAllBytes(P(2, "resourcepacks", LS26)).SequenceEqual(File.ReadAllBytes(Path.Combine(mr, "low-26.zip"))),
+        "C (26.3) gets Low Shield for 26.3: same name as the 1.21.11 version, so it is saved as \"Low Shield (26.3).zip\"");
+
+    var scan = svc.FindWrongVersions();
+    foreach (var w in scan.Packs) Console.WriteLine($"         {w.Instance.Name}: {w.Folder}\\{w.Name} → {w.Fit?.File.FileName ?? "(none)"}{(w.Active ? " (active)" : "")}");
+    Check(!scan.Offline && scan.Packs.Count == 4 && scan.Packs.All(w => w.Instance.Name == "B"),
+        "found: only B's four 1.21.11 packs (A plays 1.21.11, C has the 26.3 lanterns as well = a double version)");
+    Check(scan.Packs.Single(w => w.Name == LS).NewName == LS26, "Low Shield for 26.3 has the same name: it will be \"Low Shield (26.3).zip\"");
+    var wl = scan.Packs.Single(w => w.Name == L1);
+    var wo = scan.Packs.Single(w => w.Name == O1);
+    var ws = scan.Packs.Single(w => w.Name == S0);
+    Check(wl.Fit?.File.FileName == L2 && wl.Active && wo.Fit == null && ws.Fit?.File.FileName == S1 && ws.Active,
+        "lanterns → 26.3 version, Only Pack has none on Modrinth, shader → 1.1; lanterns and shader are switched on");
+
+    // the game of B is running: nothing happens
+    svc.RunningOverride = () => new HashSet<string> { inst["B"].Id };
+    svc.RefreshRunning();
+    var r0 = svc.ReplaceWrong(scan.Packs);
+    Check(r0.Done == 0 && r0.Errors.Count == 3 && File.Exists(P(1, "resourcepacks", L1)) && !File.Exists(P(1, "resourcepacks", L2)), "game running: refused, nothing changed");
+    svc.RunningOverride = () => new HashSet<string>();
+    svc.RefreshRunning();
+
+    // a download that does not match Modrinth's hashes is thrown away
+    var good = File.ReadAllBytes(Path.Combine(mr, S1));
+    File.WriteAllBytes(Path.Combine(mr, S1), Encoding.UTF8.GetBytes("tampered file"));
+    var r1 = svc.ReplaceWrong([ws]);
+    Check(r1.Done == 0 && r1.Errors.Count == 1 && Names(1, "shaderpacks") == S0 && File.ReadAllText(P(1, "config", "iris.properties")).Contains("Shiny Shader 1.0.zip"),
+        "a file with wrong hashes is not used: old shader stays, nothing left over");
+    File.WriteAllBytes(Path.Combine(mr, S1), good);
+
+    var calls = fakeApi.Calls;
+    var r2 = svc.ReplaceWrong(scan.Packs);
+    Check(r2.Done == 3 && r2.Errors.Count == 0, $"replaced 3 (Only Pack has no version to replace it): {string.Join(" / ", r2.Errors)}");
+    Check(Names(1) == $"{L2} | {LS26} | {O1}" && Names(1, "shaderpacks") == S1, "B now has the 26.3 lanterns, Low Shield and Shiny Shader 1.1, no 1.21.11 versions");
+    Check(File.ReadAllBytes(P(1, "resourcepacks", LS26)).SequenceEqual(File.ReadAllBytes(Path.Combine(mr, "low-26.zip"))), "B's new Low Shield is the 26.3 one");
+    Check(File.ReadAllBytes(P(1, "resourcepacks", L2)).SequenceEqual(File.ReadAllBytes(Path.Combine(mr, L2))) &&
+          File.GetLastWriteTimeUtc(P(1, "resourcepacks", L2)) == File.GetLastWriteTimeUtc(P(2, "resourcepacks", L2)) &&
+          File.ReadAllBytes(P(1, "shaderpacks", S1)).SequenceEqual(good) && File.GetLastWriteTimeUtc(P(1, "shaderpacks", S1)) == t0.AddDays(-3),
+          "exactly Modrinth's files: the download dated like the version, the copy like C's file");
+    Check(fakeApi.Calls - calls == 1, $"only the shader was downloaded (lanterns and Low Shield came from C's copies): {fakeApi.Calls - calls} downloads");
+    var optB = File.ReadAllText(P(1, "", "options.txt"));
+    Check(optB.Contains($"resourcePacks:[\"vanilla\",\"file/{L2}\",\"file/{O1}\"]") && optB.Contains("incompatibleResourcePacks:[]") && optB.Contains("fov:0.5"),
+        "options.txt: the new lanterns are switched on at the same place, no longer \"incompatible\"");
+    Check(File.ReadAllText(P(1, "config", "iris.properties")) == "enableShaders=true\nshaderPack=Shiny Shader 1.1.zip\n", "Iris: the new shader is switched on");
+    Check(svc.Trash.Entries.Count(e => e.Reason == "otherMc") == 3, "the old files are in the InstanceSync trash");
+    Check(Names(0) == $"{L1} | {LS} | {O1}" && Names(2) == $"{L1} | {L2} | {LS26}" && Names(0, "shaderpacks") == S0, "A and C are not touched");
+    var cleanup = svc.Journal.Runs.First();
+    Check(cleanup.Trigger == "cleanup" && svc.Journal.ReadOps(cleanup).Count == 8, $"recorded as one clean-up: {svc.Journal.ReadOps(cleanup).Count} steps");
+
+    var after = svc.RunNow();
+    Check(after.Single(r => r.Item.Id == "resourcepacks").HasChanges == false, "next sync: no pack is copied or deleted");
+    Check(Names(0) == $"{L1} | {LS} | {O1}" && Names(1) == $"{L2} | {LS26} | {O1}" && Names(2) == $"{L1} | {L2} | {LS26}" &&
+          File.ReadAllBytes(P(0, "resourcepacks", LS)).SequenceEqual(File.ReadAllBytes(Path.Combine(mr, "low-1.21.zip"))),
+        "the old versions are not deleted in A or C, do not come back into B, and A keeps its own Low Shield");
+    var optA = File.ReadAllText(P(0, "", "options.txt"));
+    Check(optA.Contains($"resourcePacks:[\"vanilla\",\"file/{L1}\",\"file/{O1}\"]") && File.ReadAllText(P(1, "", "options.txt")).Contains($"\"file/{L2}\""),
+        "synced settings: A keeps its lanterns switched on, B its new ones (they count as the same pack)");
+    Check(svc.RunNow().All(r => !r.HasChanges), "then nothing to do");
+
+    // A changes the pack order: B gets the order with its own version
+    Write(P(0, "", "options.txt"), $"version:4671\nresourcePacks:[\"vanilla\",\"file/{O1}\",\"file/{L1}\"]\nincompatibleResourcePacks:[]\nfov:0.5\n", t0.AddHours(5));
+    svc.RunNow();
+    Check(File.ReadAllText(P(1, "", "options.txt")).Contains($"resourcePacks:[\"vanilla\",\"file/{O1}\",\"file/{L2}\"]"), "A moves a pack: B gets the new order with its 26.3 lanterns");
+    Check(svc.RunNow().All(r => !r.HasChanges), "and it stays that way");
+
+    // undo the clean-up: B has its old files again, nothing goes elsewhere
+    svc.Undo([cleanup]);
+    svc.SetPaused(false);
+    svc.RunNow();
+    Check(Names(1) == $"{L1} | {LS} | {O1}" && Names(1, "shaderpacks") == S0 && File.ReadAllText(P(1, "config", "iris.properties")).Contains("Shiny Shader 1.0.zip"),
+        "undo: B has the 1.21.11 files back, the old shader is switched on again");
+    Check(Names(0) == $"{L1} | {LS} | {O1}" && Names(2) == $"{L1} | {L2} | {LS26}", "… and A and C still have all their packs");
     Environment.SetEnvironmentVariable("INSTANCESYNC_MODRINTH_FAKE", null);
 }
 

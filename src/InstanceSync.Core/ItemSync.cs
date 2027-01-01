@@ -479,8 +479,8 @@ public static class ItemSync
             if (ctx.Stopping) { result.Stopped = true; break; }
             var t = dl.Target;
             var f = dl.Version.File;
-            var shown = Path.Combine(relRoot, f.FileName);
-            var dst = Path.Combine(roots[t.Id], f.FileName);
+            var shown = Path.Combine(relRoot, dl.Name);
+            var dst = Path.Combine(roots[t.Id], dl.Name);
             var mark = result.Snapshot();
             result.Copies++;
             result.Downloads++;
@@ -504,13 +504,15 @@ public static class ItemSync
                 if (len != f.Size || !ModrinthApis.Sha1Of(tmp).Equals(f.Sha1, StringComparison.OrdinalIgnoreCase) ||
                     (f.Sha512 != null && !ModrinthApis.Sha512Of(tmp).Equals(f.Sha512, StringComparison.OrdinalIgnoreCase)))
                     throw new IOException(Loc.T("log.downloadBad"));
-                File.SetLastWriteTimeUtc(tmp, dl.Version.Published);
+                // a copy keeps the date of the file it comes from (the same file everywhere), a download Modrinth's date
+                var when = local != null ? File.GetLastWriteTimeUtc(local) : dl.Version.Published;
+                File.SetLastWriteTimeUtc(tmp, when);
                 File.Move(tmp, dst);
                 var jop = NewOp(item, stateKey, dl.Key, t.Instance, dst, shown);
                 jop.Type = JournalOpType.Copy;
                 jop.From = "Modrinth";
                 jop.Size = f.Size;
-                jop.Mtime = dl.Version.Published.Ticks;
+                jop.Mtime = when.Ticks;
                 jop.CreatedDir = created;
                 ctx.Journal?.Add(jop, t.Id);
                 if (!st.Variants.TryGetValue(t.Id, out var vars)) st.Variants[t.Id] = vars = new Dictionary<string, List<string>>();
@@ -521,7 +523,7 @@ public static class ItemSync
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
                 try { if (created != null && !Directory.EnumerateFileSystemEntries(created, "*", SearchOption.AllDirectories).Any(File.Exists)) Directory.Delete(created, true); }
                 catch { /* ignore */ }
-                Fail(ctx, result, mark, item, f.FileName, t.Instance, ex);
+                Fail(ctx, result, mark, item, dl.Name, t.Instance, ex);
             }
             ctx.Progress?.Finished(f.Size);
         }
@@ -543,7 +545,28 @@ public static class ItemSync
         /// <summary>Keys of the packs it stands for (their version for another Minecraft version).</summary>
         public required List<string> Origins { get; init; }
         public required string OriginShown { get; init; }
-        public string Key => PathUtil.RelKey(Version.File.FileName);
+        /// <summary>The file name it gets (Modrinth's, or with the Minecraft version when that name is taken).</summary>
+        public required string Name { get; init; }
+        public string Key => PathUtil.RelKey(Name);
+    }
+
+    /// <summary>
+    /// The name a loaded version gets: Modrinth's file name, or with the Minecraft version added ("Pack (26.3).zip")
+    /// when another version of the pack has that name somewhere. Two versions under one name would look like one
+    /// file that was changed, and the sync would copy one over the other.
+    /// </summary>
+    static string DownloadName(SyncContext ctx, MrFile f, string? mc, IEnumerable<string> origins,
+        Dictionary<string, string> roots, Dictionary<string, Dictionary<string, FileEntry>> scans)
+    {
+        var key = PathUtil.RelKey(f.FileName);
+        var clash = origins.Contains(key, StringComparer.Ordinal);
+        foreach (var (id, scan) in scans)
+        {
+            if (clash) break;
+            if (scan.TryGetValue(key, out var e))
+                clash = e.Size != f.Size || ctx.Modrinth?.Sha1(Path.Combine(roots[id], e.Rel)) != f.Sha1;
+        }
+        return clash ? PackCleanup.VersionedName(f.FileName, mc) : f.FileName;
     }
 
     /// <summary>A pack (top-level entry) that would come into an instance that does not have it yet.</summary>
@@ -586,6 +609,7 @@ public static class ItemSync
     {
         SwitchStaysLocal(res, scans, st);
         KeepVariantsLocal(res, scans, st);
+        KeepOriginsOut(res, scans, st);
         DropOrphanVariants(res, replicas, scans, st);
         var deleted = new HashSet<(string, string)>();
         foreach (var d in res.Decisions)
@@ -660,15 +684,16 @@ public static class ItemSync
                 if (c == keep)
                 {
                     // the version for this Minecraft version comes from Modrinth instead
-                    var dl = downloads.FirstOrDefault(x => x.Target == c.Target && x.Key == PathUtil.RelKey(c.Download!.File.FileName));
+                    var name = DownloadName(ctx, c.Download!.File, c.Target.Instance.McVersion, [c.Top], roots, scans);
+                    var dl = downloads.FirstOrDefault(x => x.Target == c.Target && x.Key == PathUtil.RelKey(name));
                     if (dl != null) { if (!dl.Origins.Contains(c.Top)) dl.Origins.Add(c.Top); continue; }
-                    if (present[c.Target.Id].Contains(PathUtil.RelKey(c.Download!.File.FileName)))
+                    if (present[c.Target.Id].Contains(PathUtil.RelKey(name)))
                     {
                         result.OtherVersion++;
-                        if (ctx.DryRun) result.Line(Loc.T("line.hasMatch", Path.Combine(relRoot, c.Shown), c.Target.Instance.Name, c.Download.File.FileName));
+                        if (ctx.DryRun) result.Line(Loc.T("line.hasMatch", Path.Combine(relRoot, c.Shown), c.Target.Instance.Name, name));
                         continue;
                     }
-                    downloads.Add(new PackDownload { Target = c.Target, Version = c.Download, Origins = [c.Top], OriginShown = c.Shown });
+                    downloads.Add(new PackDownload { Target = c.Target, Version = c.Download, Origins = [c.Top], OriginShown = c.Shown, Name = name });
                     continue;
                 }
                 var shown = Path.Combine(relRoot, c.Shown);
@@ -817,6 +842,17 @@ public static class ItemSync
             if (!holders.All(h => st.Variants.TryGetValue(h, out var v) && v.ContainsKey(d.Key))) continue;
             d.Ops.RemoveAll(o => o.Type == OpType.Write);
         }
+    }
+
+    /// <summary>An instance that holds its own version of a pack (loaded or replaced for its Minecraft version) does
+    /// not get the pack that version stands for.</summary>
+    static void KeepOriginsOut(DecideResult res, Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st)
+    {
+        if (st.Variants.Count == 0) return;
+        foreach (var d in res.Decisions)
+            d.Ops.RemoveAll(o => o.Type == OpType.Write && st.Variants.TryGetValue(o.Target.Id, out var vars) &&
+                                 scans.TryGetValue(o.Target.Id, out var scan) &&
+                                 vars.Any(v => scan.ContainsKey(v.Key) && v.Value.Contains(d.Key, StringComparer.Ordinal)));
     }
 
     /// <summary>
@@ -1285,6 +1321,7 @@ public static class ItemSync
         var lines = new Dictionary<string, List<string>>();
         var newline = new Dictionary<string, string>();
         var replicas = new List<Replica>();
+        var names = categories.Contains("packs") ? PackNames(ctx, instances) : [];
         foreach (var inst in instances)
         {
             var path = Path.Combine(inst.GameDir, "options.txt");
@@ -1306,7 +1343,11 @@ public static class ItemSync
                 var i = l.IndexOf(':');
                 if (i <= 0) continue;
                 var key = l[..i];
-                if (Wanted(key)) cur[key] = l[(i + 1)..];
+                if (!Wanted(key)) continue;
+                cur[key] = l[(i + 1)..];
+                // another version of a pack (loaded for this Minecraft version) counts as the pack it stands for
+                if (key is "resourcePacks" or "incompatibleResourcePacks" && names.TryGetValue(inst.Id, out var nm))
+                    cur[key] = MapPackList(cur[key], n => nm.ToCanon.GetValueOrDefault(PathUtil.RelKey(n)));
             }
             var mtime = File.GetLastWriteTimeUtc(path);
             replicas.Add(new Replica { Instance = inst, Current = cur, CanWrite = !ctx.IsRunning(inst), TimeOf = _ => mtime });
@@ -1339,7 +1380,10 @@ public static class ItemSync
                 {
                     if (d.NewValue == null) continue;
                     var idx = ls.FindIndex(l => l.StartsWith(d.Key + ":", StringComparison.Ordinal));
-                    var line = d.Key + ":" + d.NewValue;
+                    var value = d.NewValue;
+                    if (d.Key is "resourcePacks" or "incompatibleResourcePacks" && names.TryGetValue(t.Id, out var nm))
+                        value = MapPackList(value, n => nm.Has.Contains(PathUtil.RelKey(n)) ? null : nm.FromCanon.GetValueOrDefault(PathUtil.RelKey(n)));
+                    var line = d.Key + ":" + value;
                     if (idx >= 0) ls[idx] = line; else ls.Add(line);
                 }
                 BackupOnce(ctx, t.Instance, path);
@@ -1353,6 +1397,80 @@ public static class ItemSync
 
         if (!ctx.DryRun) Reconciler.Commit(st, replicas, res);
         return result;
+    }
+
+    sealed class PackNameMap
+    {
+        /// <summary>Key of a loaded version → the name of the pack it stands for.</summary>
+        public Dictionary<string, string> ToCanon { get; } = new(StringComparer.Ordinal);
+        /// <summary>Key of the pack it stands for → the name of the loaded version here.</summary>
+        public Dictionary<string, string> FromCanon { get; } = new(StringComparer.Ordinal);
+        /// <summary>Keys of the packs in this instance.</summary>
+        public HashSet<string> Has { get; } = new(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Per instance: the packs that are a version loaded for its Minecraft version, with the pack they stand for. The
+    /// synced pack list then names the pack the same way everywhere, and each instance gets its own version switched on.
+    /// </summary>
+    static Dictionary<string, PackNameMap> PackNames(SyncContext ctx, IReadOnlyList<Instance> instances)
+    {
+        var res = new Dictionary<string, PackNameMap>(StringComparer.Ordinal);
+        var rp = SyncItemDef.ResourcePacks;
+        if (!ctx.State.Items.TryGetValue(rp.StateKey(rp.Paths[0]), out var st) || st.Variants.Count == 0) return res;
+        var real = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        var anyReal = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var inst in instances)
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            try
+            {
+                var dir = Path.Combine(inst.GameDir, "resourcepacks");
+                if (Directory.Exists(dir))
+                    foreach (var e in Directory.EnumerateFileSystemEntries(dir))
+                    {
+                        var n = Path.GetFileName(e);
+                        map.TryAdd(PathUtil.RelKey(n), n);
+                        anyReal.TryAdd(PathUtil.RelKey(n), n);
+                    }
+            }
+            catch { /* not readable */ }
+            real[inst.Id] = map;
+        }
+        foreach (var inst in instances)
+        {
+            if (!st.Variants.TryGetValue(inst.Id, out var vars) || vars.Count == 0) continue;
+            var here = real[inst.Id];
+            var m = new PackNameMap();
+            m.Has.UnionWith(here.Keys);
+            foreach (var (vkey, origins) in vars)
+            {
+                if (!here.TryGetValue(vkey, out var vname)) continue;
+                var origin = origins.Select(o => anyReal.GetValueOrDefault(o)).FirstOrDefault(n => n != null);
+                if (origin == null) continue;
+                m.ToCanon[vkey] = origin;
+                foreach (var o in origins) m.FromCanon.TryAdd(o, vname);
+            }
+            if (m.ToCanon.Count > 0) res[inst.Id] = m;
+        }
+        return res;
+    }
+
+    /// <summary>Renames the "file/…" packs of an options.txt pack list; unchanged text if nothing is renamed.</summary>
+    static string MapPackList(string value, Func<string, string?> rename)
+    {
+        var list = PackCleanup.ParsePackList(value);
+        if (list == null) return value;
+        var any = false;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (!list[i].StartsWith("file/", StringComparison.Ordinal)) continue;
+            var to = rename(list[i][5..]);
+            if (to == null || to == list[i][5..]) continue;
+            list[i] = "file/" + to;
+            any = true;
+        }
+        return any ? PackCleanup.PackListJson(list) : value;
     }
 
     // ============================================================================================ worlds

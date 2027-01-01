@@ -24,9 +24,54 @@
         </Border>
 
         <Grid Grid.Row="1">
-            <TextBlock x:Name="EmptyText" Text="{Binding [dups.none], Source={x:Static core:Loc.I}}" Foreground="{StaticResource Sub}"
-                       HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
             <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16,12,16,0">
+              <StackPanel>
+                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,16">
+                    <DockPanel>
+                        <Border DockPanel.Dock="Top" Background="{StaticResource Bar}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="12,6,12,7">
+                            <StackPanel>
+                                <TextBlock Text="{Binding [wrong.head], Source={x:Static core:Loc.I}}" FontWeight="SemiBold" />
+                                <TextBlock x:Name="WrongInfo" Foreground="{StaticResource Sub}" FontSize="12" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                        <ItemsControl x:Name="WrongList">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="row" Style="{StaticResource RowBorder}" Padding="10,5,12,5">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="30" />
+                                                <ColumnDefinition Width="140" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="170" />
+                                                <ColumnDefinition Width="70" />
+                                            </Grid.ColumnDefinitions>
+                                            <CheckBox IsChecked="{Binding Checked}" IsEnabled="{Binding CanReplace}" VerticalAlignment="Top" Margin="0,1,0,0" />
+                                            <TextBlock Grid.Column="1" Text="{Binding Instance}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+                                            <StackPanel Grid.Column="2" Margin="0,0,8,0">
+                                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}" />
+                                                <TextBlock Text="{Binding NewName}" Foreground="{StaticResource Sub}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="3" Text="{Binding Tag}" Foreground="{Binding TagBrush}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Column="4" Text="{Binding Size}" Foreground="{StaticResource Sub}" HorizontalAlignment="Right" />
+                                        </Grid>
+                                    </Border>
+                                    <DataTemplate.Triggers>
+                                        <Trigger SourceName="row" Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="row" Property="Background" Value="{StaticResource CardHover}" />
+                                        </Trigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </DockPanel>
+                </Border>
+                <Button x:Name="NoFitBtn" Style="{StaticResource GhostBtn}" HorizontalAlignment="Left" Margin="4,-10,0,12" Padding="6,1"
+                        Visibility="Collapsed" Click="NoFit_Click" />
+                <TextBlock Text="{Binding [dups.dupHead], Source={x:Static core:Loc.I}}" FontWeight="SemiBold" Margin="2,0,0,2" />
+                <TextBlock x:Name="DupInfo" Foreground="{StaticResource Sub}" FontSize="12" TextWrapping="Wrap" Margin="2,0,0,8" />
+                <TextBlock x:Name="EmptyText" Text="{Binding [dups.none], Source={x:Static core:Loc.I}}" Foreground="{StaticResource Sub}"
+                           Margin="2,0,0,12" Visibility="Collapsed" />
                 <ItemsControl x:Name="List">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
@@ -74,6 +119,7 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
+              </StackPanel>
             </ScrollViewer>
         </Grid>
 
@@ -84,6 +130,7 @@
                 <TextBlock x:Name="SumText" Foreground="{StaticResource Sub}" VerticalAlignment="Center" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button Content="{Binding [preview.cancel], Source={x:Static core:Loc.I}}" IsCancel="True" />
+                    <Button x:Name="ReplaceBtn" Style="{StaticResource PrimaryBtn}" Content="{Binding [wrong.btn], Source={x:Static core:Loc.I}}" Click="Replace_Click" />
                     <Button x:Name="RemoveBtn" Style="{StaticResource PrimaryBtn}" Content="{Binding [dups.remove], Source={x:Static core:Loc.I}}" Click="Remove_Click" />
                 </StackPanel>
             </DockPanel>

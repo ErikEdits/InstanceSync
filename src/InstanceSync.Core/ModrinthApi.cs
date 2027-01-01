@@ -29,13 +29,19 @@ public static class ModrinthApis
 {
     /// <summary>
     /// The real Modrinth API. INSTANCESYNC_MODRINTH_FAKE points at a folder with a catalog.json instead (tests), and
-    /// with INSTANCESYNC_FAKE_ROOT alone nothing is sent anywhere (Modrinth counts as not reachable).
+    /// with INSTANCESYNC_FAKE_ROOT nothing is sent anywhere (its modrinth-fake folder, else Modrinth counts as not reachable).
     /// </summary>
     public static IModrinthApi Create()
     {
         var fake = Environment.GetEnvironmentVariable("INSTANCESYNC_MODRINTH_FAKE");
         if (!string.IsNullOrWhiteSpace(fake)) return new ModrinthFolderApi(fake);
-        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INSTANCESYNC_FAKE_ROOT"))) return new ModrinthOffline();
+        var root = Environment.GetEnvironmentVariable("INSTANCESYNC_FAKE_ROOT");
+        if (!string.IsNullOrWhiteSpace(root))
+        {
+            // a demo PC can bring its own fake Modrinth (<fake root>\modrinth-fake\catalog.json)
+            var demo = Path.Combine(root, "modrinth-fake");
+            return Directory.Exists(demo) ? new ModrinthFolderApi(demo) : new ModrinthOffline();
+        }
         return new ModrinthHttp();
     }
 

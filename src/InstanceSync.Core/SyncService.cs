@@ -340,6 +340,133 @@ public sealed class SyncService : IDisposable
         return (done, bytes, errors);
     }
 
+    /// <summary>Packs from Modrinth made for another Minecraft version than their instance (asks Modrinth).</summary>
+    public WrongScan FindWrongVersions(Action<int, int>? progress = null)
+    {
+        var cfg = Config;
+        Modrinth.BeginRun();
+        var res = PackCleanup.FindWrong(SelectedInstances(cfg), Modrinth, progress);
+        Modrinth.Save();
+        return res;
+    }
+
+    /// <summary>
+    /// Replaces packs made for another Minecraft version by the version for the instance's Minecraft version: the new
+    /// file comes from Modrinth (checked against its hashes), the old one goes to the trash, a pack that was switched on
+    /// stays switched on. Only in that instance; the others keep theirs. Recorded as one clean-up that can be undone.
+    /// </summary>
+    public (int Done, List<string> Errors) ReplaceWrong(IEnumerable<WrongPack> packs)
+    {
+        var done = 0;
+        var errors = new List<string>();
+        lock (_runLock)
+        {
+            var list = packs.Where(p => p.Fit != null).ToList();
+            var cfg = Config;
+            var selected = SelectedInstances(cfg);
+            using var writer = Journal.Begin("cleanup", FreeSpaces(list.Select(p => p.Instance).DistinctBy(i => i.Id)));
+            foreach (var p in list)
+            {
+                var fit = p.Fit!;
+                var item = p.Folder == "shaderpacks" ? SyncItemDef.ShaderPacks : SyncItemDef.ResourcePacks;
+                var stateKey = item.StateKey(item.Paths[0]);
+                var oldShown = Path.Combine(p.Folder, p.Name);
+                var root = Path.GetDirectoryName(p.Path)!;
+                bool Same(string x) => File.Exists(x) && new FileInfo(x).Length == fit.File.Size && Modrinth.Sha1(x) == fit.File.Sha1;
+                // another version of the pack under the same name (here or in another instance): the new one gets the
+                // Minecraft version in its name, so the sync can tell the two apart
+                var name = p.NewName ?? fit.File.FileName;
+                if (PathUtil.RelKey(name) == PathUtil.RelKey(p.Name) ||
+                    selected.Any(i => File.Exists(Path.Combine(i.GameDir, p.Folder, name)) && !Same(Path.Combine(i.GameDir, p.Folder, name))))
+                    name = PackCleanup.VersionedName(name, p.Instance.McVersion);
+                var newShown = Path.Combine(p.Folder, name);
+                var dst = Path.Combine(root, name);
+                var tmp = dst + ".isync-tmp";
+                TrashEntry? trashed = null;
+                try
+                {
+                    if (IsInstanceRunning(p.Instance)) throw new IOException(Loc.T("log.wrongRunning"));
+                    if (Path.GetFileName(name) != name || File.Exists(dst)) throw new IOException(Loc.T("log.downloadExists"));
+                    // the same file in another instance: no download
+                    var local = selected.SelectMany(i => new[] { Path.Combine(i.GameDir, p.Folder, fit.File.FileName), Path.Combine(i.GameDir, p.Folder, name) })
+                        .FirstOrDefault(Same);
+                    if (local != null) File.Copy(local, tmp, overwrite: true);
+                    else Modrinth.Api.Download(fit.File, tmp);
+                    if (new FileInfo(tmp).Length != fit.File.Size || !ModrinthApis.Sha1Of(tmp).Equals(fit.File.Sha1, StringComparison.OrdinalIgnoreCase) ||
+                        (fit.File.Sha512 != null && !ModrinthApis.Sha512Of(tmp).Equals(fit.File.Sha512, StringComparison.OrdinalIgnoreCase)))
+                        throw new IOException(Loc.T("log.downloadBad"));
+                    var when = local != null ? File.GetLastWriteTimeUtc(local) : fit.Published;
+                    File.SetLastWriteTimeUtc(tmp, when);
+
+                    trashed = Trash.Put(p.Path, p.Instance, item.Id, oldShown, "otherMc");
+                    try { File.Move(tmp, dst); }
+                    catch
+                    {
+                        Trash.Restore(trashed);
+                        trashed = null;
+                        throw;
+                    }
+                    writer.Add(new JournalOp
+                    {
+                        Type = JournalOpType.Delete, Item = item.Id, StateKey = stateKey, Key = PathUtil.RelKey(p.Name), Instance = p.Instance.Name,
+                        Path = p.Path, Rel = oldShown, Size = p.Size, TrashId = trashed.Id,
+                    }, p.Instance.Id);
+                    writer.Add(new JournalOp
+                    {
+                        Type = JournalOpType.Copy, Item = item.Id, StateKey = stateKey, Key = PathUtil.RelKey(name), Instance = p.Instance.Name,
+                        Path = dst, Rel = newShown, From = "Modrinth", Size = fit.File.Size, Mtime = when.Ticks,
+                    }, p.Instance.Id);
+                    NoteRemoved(p.Instance, oldShown);
+
+                    // the old version only leaves this instance; the new one stays here and stands for the old one
+                    var st = _state.For(stateKey);
+                    var oldKey = PathUtil.RelKey(p.Name);
+                    var phys = PathUtil.PhysicalKey(p.Instance.GameDir);
+                    foreach (var inst in Instances.Where(i => i.Id == p.Instance.Id || PathUtil.PhysicalKey(i.GameDir) == phys))
+                    {
+                        if (st.Seen.TryGetValue(inst.Id, out var seen)) seen.Remove(oldKey);
+                        if (!st.Variants.TryGetValue(inst.Id, out var vars)) st.Variants[inst.Id] = vars = new Dictionary<string, List<string>>();
+                        vars[PathUtil.RelKey(name)] = [oldKey];
+                    }
+
+                    // switched on in the game: the new version is switched on instead
+                    if (p.Active)
+                        foreach (var (file, text) in PackCleanup.SwitchActive(p.Instance.GameDir, p.Folder, p.Name, name))
+                        {
+                            var data = new System.Text.UTF8Encoding(false).GetBytes(text);
+                            var jop = new JournalOp
+                            {
+                                Type = JournalOpType.FileWrite, Item = item.Id, StateKey = "cleanup|" + Path.GetFileName(file), Key = "",
+                                Instance = p.Instance.Name, Path = file, Rel = Path.GetFileName(file),
+                                Backup = writer.KeepCopy(file), OldSize = new FileInfo(file).Length,
+                            };
+                            PathUtil.AtomicWriteBytes(file, data);
+                            jop.Size = data.Length;
+                            jop.Fingerprint = Journal.Sha(data);
+                            writer.Add(jop, p.Instance.Id);
+                        }
+                    done++;
+                    Log(LogLevel.Success, Loc.T("log.wrongReplaced", oldShown, p.Instance.Name, name, p.Instance.McVersion ?? "?"));
+                }
+                catch (Exception ex)
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
+                    var text = Loc.T("log.wrongFailed", oldShown, p.Instance.Name, ex.Message);
+                    errors.Add(text);
+                    writer.Note(text, error: true);
+                    Log(LogLevel.Warn, text);
+                }
+            }
+            TidyModrinth(writer);
+            _state.Save(AppPaths.StateFile);
+            Modrinth.Save();
+            writer.Finish("done", 0, FreeSpaces(list.Select(p => p.Instance).DistinctBy(i => i.Id)));
+        }
+        RefreshDuplicates();
+        Changed?.Invoke();
+        return (done, errors);
+    }
+
     /// <summary>"Keep these versions": no banner for this pack in this instance any more.</summary>
     public void KeepDuplicates(DupGroup g)
     {

@@ -63,6 +63,13 @@ instance into a 26.3 one), InstanceSync checks whether it fits:
   sync. The answers are kept in `%APPDATA%\InstanceSync\modrinth-cache.json`.
 - The whole check can be switched off in the settings. Packs that are already in an instance are never replaced or
   deleted by it.
+- **Clean up** also lists packs from Modrinth that are made for another Minecraft version than their instance (for
+  example copied by an older InstanceSync). Ticked ones are replaced by the version for the instance's Minecraft
+  version from Modrinth, only in that instance: the new file is checked against Modrinth's hashes, the old one goes to
+  the trash, a pack switched on in the game stays switched on. Packs without such a version on Modrinth are only
+  shown. Nothing is deleted in the other instances, and the replacement can be undone in the log.
+- When settings are synced with the *packs* category, the version of a pack for another Minecraft version counts as
+  the same pack: every instance keeps its own version switched on.
 
 ## Modrinth App: "the updated filename belongs to another content item"
 
@@ -209,6 +216,10 @@ LabyMod, NoRisk, Prism und weitere.
   Mit dem Schalter in den Einstellungen kommen sie immer. Instanzen mit derselben Version und `.minecraft`
   bekommen alles wie es ist. Eine geladene Version bleibt in ihrer Instanz. Wird sie gelöscht, verschwindet das Pack
   überall. Dafür gehen nur die Prüfsummen der Pack-Dateien, die Minecraft-Version und der Loader an die Modrinth-API.
+- **Aufräumen** zeigt auch Packs von Modrinth, die für eine andere Minecraft-Version als ihre Instanz sind (z. B.
+  von einer älteren InstanceSync-Version kopiert). Angehakte werden durch die passende Version von Modrinth ersetzt,
+  nur in dieser Instanz. Die neue Datei wird geprüft, die alte kommt in den Papierkorb, ein aktives Pack bleibt
+  aktiv. In den anderen Instanzen wird nichts gelöscht. Rückgängig geht.
 - **Modrinth reparieren**: entfernt alte Einträge von Packs, die es nicht mehr gibt, aus der Datenbank der Modrinth
   App. Sie blockieren Updates mit „the updated filename belongs to another content item“. Nur Resource-, Shader- und
   Datapacks, keine Mods, und nur bei geschlossener Modrinth App. Entfernt InstanceSync selbst ein Pack aus einer

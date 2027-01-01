@@ -258,6 +258,11 @@ public partial class App : Application
                 var light = w.Groups.FirstOrDefault(g => g.Group.Pack == "light shaders");
                 Check(light != null && light.Rows.Count(r => r.Checked) == 2 && light.Rows.Single(r => !r.Checked).Name == "LIGHT-Shaders-1.9.1.zip",
                     "the active shader (1.9.1) is not ticked, the two others are");
+                await w.WrongSearch;
+                await Task.Delay(500);
+                Check(w.WrongRows.Count == 2 && w.WrongRows.Count(r => r.CanReplace && r.Checked) == 1 &&
+                      w.WrongRows.Single(r => r.CanReplace).NewName.Contains("v1.4.0") && w.WrongShown.Count == 1,
+                    $"other Minecraft version: {w.WrongRows.Count} packs (" + string.Join(", ", w.WrongRows.Select(r => r.Name + " " + r.Tag)) + ")");
                 RenderToPng(w, png);
             }
             else if (view == "big")
