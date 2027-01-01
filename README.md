@@ -52,7 +52,8 @@ Anything that is not found can be added as a folder by hand.
 
 ## Live log and undo
 
-The log at the bottom of the window shows every run:
+The log at the bottom of the window shows every run. Click **Log** (or **Show log** in the tray menu) to make it
+fill the whole window; a second click makes it small again.
 
 - While a sync runs: a progress bar, files and GB done, speed, time left, free space per drive and the full path of
   the file being copied. **Stop** halts it at once (between two files); the rest follows when you resume.
@@ -64,7 +65,12 @@ The log at the bottom of the window shows every run:
   since then is not deleted but moved to the trash. Afterwards the sync is paused, so nothing is copied again right
   away.
 
-The log is saved in `%APPDATA%\InstanceSync\journal` and kept as long as the trash (30 days by default).
+The log is saved in `%APPDATA%\InstanceSync\journal` and kept as long as the trash (30 days by default). When the
+same old server list is overwritten in several instances, it is kept only once.
+
+Server lists: messages name the servers, for example `"Freunde (play.example.org)" added – applied in 7 instance(s)`.
+The advert server that the NoRisk Client adds to its own list (`advert.norisk.space`) stays in NoRisk and is not
+copied to other instances; where it arrived with an older version it is removed again.
 
 ## Safety
 
@@ -139,7 +145,11 @@ LabyMod, NoRisk, Prism und weitere.
 - Live-Protokoll: Fortschrittsbalken, Tempo, Restzeit, freier Speicher und der volle Pfad der aktuellen Datei.
   Mit **Stopp** hält ein Abgleich sofort an.
 - Jeder Durchlauf lässt sich aufklappen. Dort stehen jede geänderte Datei mit Pfad und die Details. Das Protokoll
-  wird gespeichert.
+  wird gespeichert. Ein Klick auf **Protokoll** (oder „Protokoll anzeigen“ im Tray-Menü) zeigt es über das ganze
+  Fenster.
+- Server-Liste: Die Meldungen nennen die Server („Freunde (play.example.org)“ hinzugefügt – in 7 Instanz(en)
+  übernommen). Der Werbe-Server, den der NoRisk Client in seine eigene Liste setzt, bleibt dort und wird nicht in
+  andere Instanzen kopiert.
 - **Rückgängig** pro Durchlauf oder **Alles rückgängig**: Alles ist danach wie vorher. Was du seitdem selbst
   geändert hast, landet im Papierkorb statt gelöscht zu werden.
 - Platzprüfung: Es wird nichts kopiert, wenn auf einem Laufwerk weniger als 2 GB frei bleiben würden.

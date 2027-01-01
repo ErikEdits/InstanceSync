@@ -10,12 +10,12 @@ namespace InstanceSync.App;
 public sealed class Tray : IDisposable
 {
     readonly Forms.NotifyIcon _icon;
-    readonly Forms.ToolStripMenuItem _open, _sync, _pause, _exit;
+    readonly Forms.ToolStripMenuItem _open, _log, _sync, _pause, _exit;
     readonly SyncService _svc;
     readonly Notifier _notifier;
     readonly System.Windows.Threading.DispatcherTimer _collect;
 
-    public Tray(SyncService svc, Action open, Action exit, Func<bool> windowActive)
+    public Tray(SyncService svc, Action open, Action openLog, Action exit, Func<bool> windowActive)
     {
         _svc = svc;
         _notifier = new Notifier(() => _svc.Config, Show, windowActive);
@@ -36,10 +36,11 @@ public sealed class Tray : IDisposable
         };
         _open = new Forms.ToolStripMenuItem("", null, (_, _) => open());
         _open.Font = new System.Drawing.Font(_open.Font, System.Drawing.FontStyle.Bold);
+        _log = new Forms.ToolStripMenuItem("", null, (_, _) => openLog());
         _sync = new Forms.ToolStripMenuItem("", null, (_, _) => _svc.SyncNow());
         _pause = new Forms.ToolStripMenuItem("", null, (_, _) => _svc.SetPaused(!_svc.Config.Paused));
         _exit = new Forms.ToolStripMenuItem("", null, (_, _) => exit());
-        _icon.ContextMenuStrip.Items.AddRange([_open, _sync, _pause, new Forms.ToolStripSeparator(), _exit]);
+        _icon.ContextMenuStrip.Items.AddRange([_open, _log, _sync, _pause, new Forms.ToolStripSeparator(), _exit]);
         _icon.ContextMenuStrip.Opening += (_, _) => UpdateTexts();
         _icon.DoubleClick += (_, _) => open();
         _icon.BalloonTipClicked += (_, _) => open();
@@ -49,6 +50,7 @@ public sealed class Tray : IDisposable
     void UpdateTexts()
     {
         _open.Text = Loc.T("tray.open");
+        _log.Text = Loc.T("tray.log");
         _sync.Text = Loc.T("btn.syncNow");
         _pause.Text = Loc.T(_svc.Config.Paused ? "btn.resume" : "btn.pause");
         _exit.Text = Loc.T("tray.exit");

@@ -62,6 +62,8 @@ public sealed class ItemResult
     public Dictionary<string, long> BytesByDrive { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<HeldDeletion> Held { get; } = [];
     public List<string> Lines { get; } = [];
+    /// <summary>One line that says what changed (server list), used instead of the counts in the log.</summary>
+    public string? Summary { get; set; }
     /// <summary>Instance id → files that a running game keeps open; retried when that game is closed.</summary>
     public Dictionary<string, (Instance Instance, int Count)> InUse { get; } = new(StringComparer.Ordinal);
     public bool HasChanges => Copies + Deletes + Replaced + Touched > 0;
@@ -264,6 +266,7 @@ public static class ItemSync
 
         int opsTotal = 0, copyFiles = 0;
         long bytesTotal = 0, copyBytes = 0;
+        var maybeSame = new List<(string Target, string Key, string Src, string Dst, long Size)>();
         foreach (var d in res.Decisions)
             foreach (var op in d.Ops)
             {
@@ -271,13 +274,36 @@ public static class ItemSync
                 if (op.Type != OpType.Write || d.Source == null || !scans[d.Source.Id].TryGetValue(d.Key, out var se)) continue;
                 bytesTotal += se.Size;
                 result.Need(roots[op.Target.Id], se.Size);
-                // known to be the same content: only the time stamp changes, that is no copy
-                if (scans[op.Target.Id].TryGetValue(d.Key, out var te) && !op.TrashOld && te.Size == se.Size &&
-                    same.TryGetValue((op.Target.Id, d.Key), out var isSame) && isSame) continue;
+                if (scans[op.Target.Id].TryGetValue(d.Key, out var te) && !op.TrashOld && te.Size == se.Size)
+                {
+                    // the same content is only a new time stamp, that is no copy
+                    if (same.TryGetValue((op.Target.Id, d.Key), out var isSame))
+                    {
+                        if (isSame) continue;
+                    }
+                    else maybeSame.Add((op.Target.Id, d.Key, Path.Combine(roots[d.Source.Id], se.Rel), Path.Combine(roots[op.Target.Id], te.Rel), se.Size));
+                }
                 copyBytes += se.Size;
                 copyFiles++;
             }
         if (!CheckSpace(ctx, result)) return result;
+        if (!ctx.DryRun && maybeSame.Count > 0 && ctx.BigUsed + copyBytes > ctx.BigLimit)
+        {
+            // Before asking about a big copy, look which of these files are already the same (common after a
+            // launcher rewrote its packs). The answer is kept, so the copy below does not compare them again.
+            var srcHash = new Dictionary<string, byte[]?>(StringComparer.OrdinalIgnoreCase); // one source, many targets
+            foreach (var m in maybeSame)
+            {
+                if (ctx.Stopping) break;
+                if (!srcHash.TryGetValue(m.Src, out var hs)) srcHash[m.Src] = hs = HashOf(m.Src);
+                var hd = hs == null ? null : HashOf(m.Dst);
+                var isSame = hs != null && hd != null && hs.AsSpan().SequenceEqual(hd);
+                same[(m.Target, m.Key)] = isSame;
+                if (!isSame) continue;
+                copyBytes -= m.Size;
+                copyFiles--;
+            }
+        }
         if (!CheckBig(ctx, result, copyBytes, copyFiles)) return result;
         ctx.Progress?.BeginItem(ItemName(item), opsTotal, bytesTotal);
 
@@ -584,6 +610,16 @@ public static class ItemSync
         return created;
     }
 
+    static byte[]? HashOf(string path)
+    {
+        try
+        {
+            using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return SHA256.HashData(f);
+        }
+        catch { return null; }
+    }
+
     static bool SameFile(string a, string b)
     {
         try
@@ -615,8 +651,7 @@ public static class ItemSync
         jop.Type = JournalOpType.FileWrite;
         if (ctx.Journal != null && File.Exists(path))
         {
-            jop.Backup = ctx.Journal.NewStorePath(name);
-            File.Copy(path, jop.Backup, overwrite: true);
+            jop.Backup = ctx.Journal.KeepCopy(path);
             jop.OldSize = new FileInfo(path).Length;
         }
         PathUtil.AtomicWriteBytes(path, data);
@@ -628,6 +663,30 @@ public static class ItemSync
     // ============================================================================================ servers
 
     public const string OrderKey = "__order__";
+
+    /// <summary>
+    /// Entries a client puts into its own server list by itself, like the advert of the NoRisk Client. They are never
+    /// synced: the client that adds them keeps them where they are, every other instance loses them.
+    /// </summary>
+    static readonly string[] InjectedServers = ["advert.norisk.space"];
+
+    public static bool IsInjectedServer(string key)
+    {
+        foreach (var h in InjectedServers)
+            if (key == h || key.StartsWith(h + ":", StringComparison.Ordinal) || key.StartsWith(h + "#", StringComparison.Ordinal)) return true;
+        return false;
+    }
+
+    static bool KeepsInjected(Instance i) => i.Launcher.StartsWith("NoRisk", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>"name (ip)", or only the ip when the name is the default "Minecraft Server".</summary>
+    static string ServerLabel(NbtCompound? c, string key)
+    {
+        var ip = c?.GetString("ip") ?? key;
+        var name = System.Text.RegularExpressions.Regex.Replace(c?.GetString("name") ?? "", "§.", "").Trim();
+        return name.Length == 0 || name.StartsWith("Minecraft", StringComparison.OrdinalIgnoreCase) || name.Equals(ip, StringComparison.OrdinalIgnoreCase)
+            ? ip : $"{name} ({ip})";
+    }
 
     sealed class ServerFile
     {
@@ -682,8 +741,8 @@ public static class ItemSync
                 continue;
             }
             files[inst.Id] = sf;
-            var cur = sf.Entries.ToDictionary(kv => kv.Key, kv => ServerValue(kv.Value), StringComparer.Ordinal);
-            cur[OrderKey] = string.Join("\n", sf.Order);
+            var cur = sf.Entries.Where(kv => !IsInjectedServer(kv.Key)).ToDictionary(kv => kv.Key, kv => ServerValue(kv.Value), StringComparer.Ordinal);
+            cur[OrderKey] = string.Join("\n", sf.Order.Where(k => !IsInjectedServer(k)));
             replicas.Add(new Replica { Instance = inst, Current = cur, CanWrite = !ctx.IsRunning(inst), TimeOf = _ => sf.Mtime });
         }
         if (replicas.Count < 2) return result;
@@ -733,20 +792,29 @@ public static class ItemSync
             if (c != null) payload[k] = c;
         }
 
+        // an advert that reached other instances earlier is taken out of them
+        bool Clean(Replica t) => !KeepsInjected(t.Instance) && files[t.Id].Order.Any(IsInjectedServer);
         var targets = replicas.Where(t => !heldReplicas.Contains(t.Id) && t.CanWrite &&
-                                          res.Decisions.Any(d => d.Ops.Any(o => o.Target == t))).ToList();
+                                          (Clean(t) || res.Decisions.Any(d => d.Ops.Any(o => o.Target == t)))).ToList();
         ctx.Progress?.BeginItem(ItemName(item), targets.Count, 0);
+        var added = new HashSet<string>(StringComparer.Ordinal);
+        var changedKeys = new HashSet<string>(StringComparer.Ordinal);
+        var removedKeys = new HashSet<string>(StringComparer.Ordinal);
+        var reordered = false;
+        var cleaned = false;
+        var written = 0;
         foreach (var t in replicas)
         {
             if (heldReplicas.Contains(t.Id)) continue;
             if (ctx.Stopping) { result.Stopped = true; break; }
             var tOps = res.Decisions.SelectMany(d => d.Ops.Where(o => o.Target == t)).ToList();
+            var clean = Clean(t);
             if (!t.CanWrite)
             {
-                if (res.Decisions.Any(d => d.NewValue != t.Current!.GetValueOrDefault(d.Key))) result.Waiting++;
+                if (clean || res.Decisions.Any(d => d.NewValue != t.Current!.GetValueOrDefault(d.Key))) result.Waiting++;
                 continue;
             }
-            if (tOps.Count == 0) continue;
+            if (tOps.Count == 0 && !clean) continue;
 
             var sf = files[t.Id];
             var entryOps = res.Decisions.Where(d => d.Key != OrderKey)
@@ -754,12 +822,20 @@ public static class ItemSync
             var changed = entryOps.Count(x => x.Type == OpType.Write);
             var removed = entryOps.Count(x => x.Type == OpType.Delete);
             var mark = result.Snapshot();
-            result.Copies += Math.Max(changed, removed == 0 ? 1 : 0); // a pure reorder counts as one change
-            result.Deletes += removed;
             result.Line(changed + removed == 0
-                ? Loc.T("line.serversOrder", t.Instance.Name)
+                ? Loc.T(clean && tOps.Count == 0 ? "line.serversAdvert" : "line.serversOrder", t.Instance.Name)
                 : Loc.T("line.servers", t.Instance.Name, changed, removed));
-            if (ctx.DryRun) continue;
+            void Count()
+            {
+                written++;
+                foreach (var (k, type) in entryOps)
+                    if (type == OpType.Delete) removedKeys.Add(k);
+                    else if (t.Current!.ContainsKey(k)) changedKeys.Add(k);
+                    else added.Add(k);
+                if (tOps.Any(o => res.Decisions.Any(d => d.Key == OrderKey && d.Ops.Contains(o)))) reordered = true;
+                if (clean) cleaned = true;
+            }
+            if (ctx.DryRun) { Count(); continue; }
 
             var path = Path.Combine(t.Instance.GameDir, "servers.dat");
             ctx.Progress?.Next(path);
@@ -775,14 +851,40 @@ public static class ItemSync
                     if (sf.Entries.TryGetValue(k, out var old) && old["icon"] != null && c["icon"] == null) c["icon"] = old["icon"]!.Clone();
                     list.Items.Add(c);
                 }
+                // the client that adds the advert keeps it at its place
+                if (KeepsInjected(t.Instance))
+                    for (int i = 0; i < sf.Order.Count; i++)
+                        if (IsInjectedServer(sf.Order[i])) list.Items.Insert(Math.Min(i, list.Items.Count), sf.Entries[sf.Order[i]]);
                 var root = (NbtCompound?)sf.Root?.Clone() ?? new NbtCompound();
                 root["servers"] = list;
                 BackupOnce(ctx, t.Instance, path);
                 WriteRecorded(ctx, item, stateKey, t.Instance, path, NbtIO.Write(root));
                 foreach (var o in tOps) o.Ok = true;
+                Count();
             }
             catch (Exception ex) { Fail(ctx, result, mark, item, "servers.dat", t.Instance, ex); }
             ctx.Progress?.Finished(0);
+        }
+
+        // count servers, not instances: "1 removed" and not "7 deleted" when one server goes from 7 lists
+        if (written > 0)
+        {
+            result.Copies += added.Count + changedKeys.Count + (added.Count + changedKeys.Count + removedKeys.Count == 0 ? 1 : 0);
+            result.Deletes += removedKeys.Count;
+            string Names(IEnumerable<string> keys)
+            {
+                var labels = keys.Select(k => ServerLabel(payload.GetValueOrDefault(k) ??
+                    replicas.Select(r => files[r.Id].Entries.GetValueOrDefault(k)).FirstOrDefault(x => x != null), k)).ToList();
+                var shown = string.Join(", ", labels.Take(3).Select(l => Loc.T("servers.q", l)));
+                return labels.Count > 3 ? Loc.T("servers.andMore", shown, labels.Count - 3) : shown;
+            }
+            var parts = new List<string>();
+            if (added.Count > 0) parts.Add(Loc.T("servers.added", Names(added)));
+            if (changedKeys.Count > 0) parts.Add(Loc.T("servers.changed", Names(changedKeys)));
+            if (removedKeys.Count > 0) parts.Add(Loc.T("servers.removed", Names(removedKeys)));
+            if (reordered) parts.Add(Loc.T("servers.order"));
+            if (cleaned) parts.Add(Loc.T("servers.advert"));
+            result.Summary = Loc.T("servers.summary", string.Join(" · ", parts), written);
         }
 
         if (!ctx.DryRun)

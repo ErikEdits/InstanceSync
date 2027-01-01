@@ -607,6 +607,22 @@ public sealed class MainVm : Vm
         var record = run.Record;
         Task.Run(() =>
         {
+            try { FillOps(run, record, brushes); }
+            catch (Exception ex)
+            {
+                // never stay at "Loading …": say what went wrong
+                Application.Current.Dispatcher.BeginInvoke(() =>
+                {
+                    run.Ops ??= [];
+                    run.MoreText = Loc.T("proto.loadFailed", ex.Message);
+                });
+            }
+        });
+    }
+
+    void FillOps(RunVm run, RunRecord record, Dictionary<string, Brush> brushes)
+    {
+        {
             var ops = _svc.Journal.ReadOps(record);
             var rows = new List<OpVm>(Math.Min(ops.Count, MaxOpRows));
             foreach (var op in ops.Take(MaxOpRows))
@@ -636,7 +652,7 @@ public sealed class MainVm : Vm
                 run.Ops = rows;
                 run.MoreText = more;
             });
-        });
+        }
     }
 
     public static string RunSummary(RunRecord r)

@@ -54,7 +54,9 @@ public partial class App : Application
         var cfg = AppConfig.Load();
         Loc.I.Language = cfg.Language;
         Service = new SyncService(cfg);
-        TrayIcon = new Tray(Service, () => Dispatcher.BeginInvoke(ShowMain), () => Dispatcher.BeginInvoke(ExitApp),
+        TrayIcon = new Tray(Service, () => Dispatcher.BeginInvoke(ShowMain),
+            () => Dispatcher.BeginInvoke(() => { ShowMain(); _window?.ShowProtocol(true); }),
+            () => Dispatcher.BeginInvoke(ExitApp),
             () => _window is { IsVisible: true, IsActive: true, WindowState: not WindowState.Minimized });
         Service.Changed += () => Dispatcher.BeginInvoke(() => TrayIcon?.Refresh());
         Service.RunFinished += s => Dispatcher.BeginInvoke(() => TrayIcon?.OnRun(s));
@@ -209,6 +211,43 @@ public partial class App : Application
                 vm.ShowMessages = true;
                 await Task.Delay(300);
                 RenderToPng(main, png.Replace(".png", "-4-messages.png"));
+            }
+            else if (view == "runs")
+            {
+                // opens every run of the journal one after the other, like a click on its line
+                var main = new MainWindow(Service) { Height = 900 };
+                ShowOffscreen(main);
+                await Task.Delay(2500);
+                var vm = (MainVm)main.DataContext;
+                Check(vm.Runs.Count > 0, $"run list shows {vm.Runs.Count} runs");
+                foreach (var run in vm.Runs.ToList())
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    run.IsExpanded = true;
+                    while (run.Ops == null && sw.ElapsedMilliseconds < 30000) await Task.Delay(20);
+                    await Dispatcher.InvokeAsync(() => main.UpdateLayout(), DispatcherPriority.Background);
+                    Check(run.Ops != null, $"{run.TimeText} {run.TriggerText}: {run.Ops?.Count} rows, {run.Details.Count} details in {sw.ElapsedMilliseconds} ms {run.MoreText}");
+                    run.IsExpanded = false;
+                }
+                var biggest = vm.Runs.OrderByDescending(r => r.Record.Ops).First();
+                biggest.IsExpanded = true;
+                await Task.Delay(3000);
+                RenderToPng(main, png);
+                // a click on "Log" makes it fill the window, a second one makes it small again
+                var small = main.ProtoRow.ActualHeight;
+                main.ProtoToggle.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                await Task.Delay(600);
+                Check(main.ProtocolBig && main.ProtoRow.ActualHeight > small + 300, $"click on the log title: {small:0} px -> {main.ProtoRow.ActualHeight:0} px");
+                biggest.IsExpanded = false;
+                vm.Runs[0].IsExpanded = true;
+                await Task.Delay(1200);
+                RenderToPng(main, png.Replace(".png", "-big.png"));
+                main.ProtoToggle.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                await Task.Delay(600);
+                Check(!main.ProtocolBig && Math.Abs(main.ProtoRow.ActualHeight - small) < 2, "second click: small again");
+                vm.ShowMessages = true;
+                await Task.Delay(500);
+                RenderToPng(main, png.Replace(".png", "-messages.png"));
             }
             else if (view == "dups")
             {

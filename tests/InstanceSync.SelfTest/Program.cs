@@ -925,6 +925,123 @@ Console.WriteLine("\n[17] Windows notifications");
     Check(shown.Count == 2, "switched off: no messages at all");
 }
 
+// =================================================================================================== 18 server list: NoRisk advert, messages
+Console.WriteLine("\n[18] Server list: NoRisk advert and clear messages");
+{
+    var (_, d) = NewEnv("noriskads");
+    var dirs = Modrinth(d, "A", "B").ToList();
+    var nr = Path.Combine(d.AppData, "norisk", "NoRiskClientV3", "data", "profiles", "mc pack");
+    Directory.CreateDirectory(nr);
+    dirs.Add(nr);
+    string P(int i) => Path.Combine(dirs[i], "servers.dat");
+    NbtCompound Srv(string name, string ip)
+    {
+        var c = new NbtCompound();
+        c["ip"] = NbtValue.Str(ip);
+        c["name"] = NbtValue.Str(name);
+        return c;
+    }
+    void Put(int i, DateTime mtime, params NbtCompound[] servers)
+    {
+        var list = new NbtList(NbtType.Compound);
+        list.Items.AddRange(servers);
+        var root = new NbtCompound();
+        root["servers"] = list;
+        File.WriteAllBytes(P(i), NbtIO.Write(root));
+        File.SetLastWriteTimeUtc(P(i), mtime);
+    }
+    string Ips(int i) => NbtIO.Read(File.ReadAllBytes(P(i)), out _)["servers"] is NbtList l
+        ? string.Join("|", l.Items.OfType<NbtCompound>().Select(c => c.GetString("ip"))) : "";
+    var ad = Srv("§f§lNoRisk§b§l.Host", "advert.norisk.space");
+    Put(2, t0.AddMinutes(5), ad, Srv("Minecraft Server", "mc.hypixel.net"), Srv("Frost", "play.frostsmp.net"));
+    Put(0, t0, ad, Srv("Minecraft Server", "mc.hypixel.net"));   // got the advert from an older sync
+    Put(1, t0, Srv("Minecraft Server", "mc.hypixel.net"));
+    var svc = NewService(d, dirs.ToArray(), ["servers"]);
+    Check(svc.Instances.Single(i => i.GameDir == PathUtil.Normalize(nr)).Launcher.StartsWith("NoRisk"), "the NoRisk instance is found");
+    svc.RunNow();
+    Console.WriteLine($"         A: {Ips(0)}   B: {Ips(1)}   mc pack: {Ips(2)}");
+    Check(Ips(0) == "mc.hypixel.net|play.frostsmp.net" && Ips(1) == Ips(0), "the NoRisk advert does not reach other instances and is taken out of A");
+    Check(Ips(2) == "advert.norisk.space|mc.hypixel.net|play.frostsmp.net", "NoRisk keeps its advert at the top");
+    Check(svc.RunNow().All(r => !r.HasChanges), "then nothing changes any more");
+
+    // a server moved to the top in A: NoRisk gets the new order, its advert stays first
+    Put(0, t0.AddMinutes(20), Srv("Frost", "play.frostsmp.net"), Srv("Minecraft Server", "mc.hypixel.net"));
+    var moved = svc.RunNow();
+    Check(Ips(2) == "advert.norisk.space|play.frostsmp.net|mc.hypixel.net" && Ips(1) == "play.frostsmp.net|mc.hypixel.net", "order change: advert still first in NoRisk only");
+    var movedLine = svc.RecentLog.Last(e => e.Text.StartsWith(ItemSync.ItemName(SyncItemDef.Servers))).Text;
+    Console.WriteLine("         " + movedLine);
+    Check(movedLine.Contains(Loc.T("servers.order")) && movedLine.Contains(Loc.T("servers.summary", "", 2).Trim(' ', '–').Trim()), "the log says: order changed, in 2 instances");
+
+    // NoRisk puts its advert back to the top after the user moved it: nothing spreads
+    Put(2, t0.AddMinutes(30), Srv("Frost", "play.frostsmp.net"), ad, Srv("Minecraft Server", "mc.hypixel.net"));
+    svc.RunNow();
+    Put(2, t0.AddMinutes(31), ad, Srv("Frost", "play.frostsmp.net"), Srv("Minecraft Server", "mc.hypixel.net"));
+    Check(svc.RunNow().All(r => !r.HasChanges) && Ips(0) == "play.frostsmp.net|mc.hypixel.net", "moving the advert around in NoRisk changes nothing elsewhere");
+
+    // one server removed in NoRisk: "1 removed", not "2 deleted"
+    Put(2, t0.AddMinutes(40), ad, Srv("Frost", "play.frostsmp.net"));
+    var rm = svc.RunNow().Single(r => r.Item.Id == "servers");
+    var rmLine = svc.RecentLog.Last(e => e.Text.StartsWith(ItemSync.ItemName(SyncItemDef.Servers))).Text;
+    Console.WriteLine("         " + rmLine);
+    Check(rm.Deletes == 1 && rm.Copies == 0 && rmLine.Contains("mc.hypixel.net") && Ips(0) == "play.frostsmp.net" && Ips(1) == "play.frostsmp.net",
+        "one server removed: counted once, named in the log");
+    Put(0, t0.AddMinutes(50), Srv("Frost", "play.frostsmp.net"), Srv("Freunde", "play.example.org"));
+    var addLine = "";
+    svc.RunNow();
+    addLine = svc.RecentLog.Last(e => e.Text.StartsWith(ItemSync.ItemName(SyncItemDef.Servers))).Text;
+    Console.WriteLine("         " + addLine);
+    Check(addLine.Contains("Freunde (play.example.org)") && Ips(2) == "advert.norisk.space|play.frostsmp.net|play.example.org", "a new server is named with its name and address");
+
+    // the same old list in 2 instances is kept once, and undo still brings back both
+    var (_, d2) = NewEnv("serverkeep");
+    var dirs2 = Modrinth(d2, "A", "B", "C");
+    string P2(int i) => Path.Combine(dirs2[i], "servers.dat");
+    void Put2(int i, DateTime mtime, params NbtCompound[] servers)
+    {
+        var list = new NbtList(NbtType.Compound);
+        list.Items.AddRange(servers);
+        var root = new NbtCompound();
+        root["servers"] = list;
+        File.WriteAllBytes(P2(i), NbtIO.Write(root));
+        File.SetLastWriteTimeUtc(P2(i), mtime);
+    }
+    foreach (var i in new[] { 0, 1, 2 }) Put2(i, t0, Srv("Frost", "play.frostsmp.net"), Srv("Freunde", "play.example.org"));
+    var svc2 = NewService(d2, dirs2, ["servers"]);
+    svc2.RunNow();
+    Put2(0, t0.AddMinutes(10), Srv("Frost", "play.frostsmp.net"));
+    var old = Enumerable.Range(0, 3).Select(i => File.ReadAllBytes(P2(i))).ToArray();
+    svc2.RunNow();
+    var run = svc2.Journal.Runs.First();
+    var writes = svc2.Journal.ReadOps(run).Where(o => o.Type == JournalOpType.FileWrite).ToList();
+    var kept = Directory.GetFiles(Path.Combine(Journal.DirOf(run), "store")).Length;
+    Console.WriteLine($"         {writes.Count} lists written, {kept} old version kept");
+    Check(writes.Count == 2 && kept == 1 && writes[0].Backup == writes[1].Backup, "the same old list of 2 instances is kept only once");
+    var undo = svc2.Undo([run]);
+    Check(undo.Failed == 0 && undo.Missing == 0 && undo.Restored == 2 &&
+          Enumerable.Range(0, 3).All(i => File.ReadAllBytes(P2(i)).AsSpan().SequenceEqual(old[i])),
+        $"undo brings back both lists from that one copy ({undo.Summary()})");
+}
+
+// =================================================================================================== 19 same content, new time stamp
+Console.WriteLine("\n[19] A new time stamp on the same packs does not ask about a big copy");
+{
+    var (_, d) = NewEnv("touchbig");
+    var dirs = Modrinth(d, "A", "B", "C");
+    var big = new string('y', 900 * 1024);
+    foreach (var i in new[] { 0, 1, 2 })
+        for (int k = 0; k < 3; k++) Write(Path.Combine(dirs[i], "resourcepacks", $"Same {k}.zip"), big, t0);
+    var svc = NewService(d, dirs, ["resourcepacks"], c => c.ConfirmAboveMb = 1);
+    svc.RunNow(null, "change");
+    for (int k = 0; k < 3; k++) File.SetLastWriteTimeUtc(Path.Combine(dirs[0], "resourcepacks", $"Same {k}.zip"), t0.AddDays(10)); // a launcher rewrote them
+    var res = svc.RunNow(null, "change").Single();
+    Check(svc.BigWaiting == null && res.Copies == 0 && res.Touched == 6, $"no question, only time stamps aligned ({res.Touched})");
+    Check(File.GetLastWriteTimeUtc(Path.Combine(dirs[2], "resourcepacks", "Same 2.zip")) == t0.AddDays(10), "the time stamps match now");
+    Write(Path.Combine(dirs[0], "resourcepacks", "Same 0.zip"), new string('z', 900 * 1024), t0.AddDays(11)); // really new content, same size
+    Write(Path.Combine(dirs[0], "resourcepacks", "Same 1.zip"), new string('z', 900 * 1024), t0.AddDays(11));
+    svc.RunNow(null, "change");
+    Check(svc.BigWaiting is { Files: 4 }, $"real new content of the same size still asks ({svc.BigWaiting?.Files} files)");
+}
+
 // =================================================================================================== 8 small helpers
 Console.WriteLine("\n[8] Helpers");
 {

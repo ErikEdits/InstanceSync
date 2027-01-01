@@ -535,7 +535,9 @@ public sealed class SyncService : IDisposable
     {
         if (!r.HasChanges) return;
         var name = ItemSync.ItemName(r.Item);
-        if (r.Lines.Count <= 6)
+        if (r.Summary != null)
+            Log(LogLevel.Success, name + ": " + r.Summary);
+        else if (r.Lines.Count <= 6)
             foreach (var l in r.Lines) Log(LogLevel.Success, name + ": " + l);
         else
             Log(LogLevel.Success, Loc.T("log.summary", name, r.Copies, r.Deletes, r.Replaced, PathUtil.FormatBytes(r.Bytes)) +

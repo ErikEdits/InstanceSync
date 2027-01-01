@@ -28,6 +28,40 @@ public partial class MainWindow : Window
         svc.Logged += e => Dispatcher.BeginInvoke(() => _vm.AddLog(e));
         svc.Changed += () => Dispatcher.BeginInvoke(_vm.OnServiceChanged);
         svc.Journal.Changed += () => Dispatcher.BeginInvoke(_vm.RefreshRuns);
+        UpdateProtoToggle();
+        Loc.I.PropertyChanged += (_, _) => Dispatcher.BeginInvoke(UpdateProtoToggle);
+    }
+
+    GridLength _protoHeight = new(270);
+    public bool ProtocolBig { get; private set; }
+
+    void ProtoToggle_Click(object sender, RoutedEventArgs e) => ShowProtocol(!ProtocolBig);
+
+    /// <summary>Big: the log fills the whole window below the header. Small: back to the strip at the bottom.</summary>
+    public void ShowProtocol(bool big)
+    {
+        if (big == ProtocolBig) return;
+        ProtocolBig = big;
+        if (big)
+        {
+            _protoHeight = ProtoRow.Height;
+            ContentRow.Height = new GridLength(0);
+            ProtoRow.Height = new GridLength(1, GridUnitType.Star);
+            ProtoSplitter.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            ContentRow.Height = new GridLength(1, GridUnitType.Star);
+            ProtoRow.Height = _protoHeight;
+            ProtoSplitter.Visibility = Visibility.Visible;
+        }
+        UpdateProtoToggle();
+    }
+
+    void UpdateProtoToggle()
+    {
+        ProtoToggleText.Text = (ProtocolBig ? "▼  " : "▲  ") + Loc.T("proto.header");
+        ProtoToggle.ToolTip = Loc.T(ProtocolBig ? "proto.smallTip" : "proto.bigTip");
     }
 
     void SyncNow_Click(object sender, RoutedEventArgs e) => _svc.SyncNow();
@@ -222,15 +256,33 @@ public partial class MainWindow : Window
 
     void OpenJournal_Click(object sender, RoutedEventArgs e)
     {
-        Directory.CreateDirectory(AppPaths.JournalDir);
-        Process.Start(new ProcessStartInfo(AppPaths.JournalDir) { UseShellExecute = true });
+        try
+        {
+            Directory.CreateDirectory(AppPaths.JournalDir);
+            Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { AppPaths.JournalDir }, UseShellExecute = false });
+        }
+        catch (Exception ex) { OpenFailed(AppPaths.JournalDir, ex); }
     }
 
     void OpenLog_Click(object sender, RoutedEventArgs e)
     {
-        if (File.Exists(AppPaths.LogFile))
-            Process.Start(new ProcessStartInfo(AppPaths.LogFile) { UseShellExecute = true });
+        var file = AppPaths.LogFile;
+        if (!File.Exists(file))
+        {
+            MessageBox.Show(this, Loc.T("proto.noLogFile", file), "InstanceSync", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        try { Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); }
+        catch
+        {
+            // no program is set for .txt files: Notepad is always there
+            try { Process.Start(new ProcessStartInfo("notepad.exe") { ArgumentList = { file }, UseShellExecute = false }); }
+            catch (Exception ex) { OpenFailed(file, ex); }
+        }
     }
+
+    void OpenFailed(string path, Exception ex) =>
+        MessageBox.Show(this, Loc.T("proto.openFailed", path, ex.Message), "InstanceSync", MessageBoxButton.OK, MessageBoxImage.Warning);
 
     protected override void OnClosing(CancelEventArgs e)
     {

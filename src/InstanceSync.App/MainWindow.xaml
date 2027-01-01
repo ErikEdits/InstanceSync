@@ -11,10 +11,10 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
+            <RowDefinition x:Name="ContentRow" Height="*" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="270" MinHeight="120" />
+            <RowDefinition x:Name="ProtoRow" Height="270" MinHeight="120" />
         </Grid.RowDefinitions>
 
         <!-- ============================== header -->
@@ -263,7 +263,7 @@
         </Border>
 
         <!-- ============================== protocol (drag the line to make it bigger) -->
-        <GridSplitter Grid.Row="4" Height="5" HorizontalAlignment="Stretch" Background="{StaticResource Bg}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
+        <GridSplitter x:Name="ProtoSplitter" Grid.Row="4" Height="5" HorizontalAlignment="Stretch" Background="{StaticResource Bg}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
                       ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" Cursor="SizeNS" Focusable="False" />
         <DockPanel Grid.Row="5">
             <Border DockPanel.Dock="Top" Background="{StaticResource Bar}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="14,0,8,0">
@@ -276,7 +276,9 @@
                         <Button Style="{StaticResource GhostBtn}" Padding="6,0" Content="{Binding [log.openFile], Source={x:Static core:Loc.I}}" Click="OpenLog_Click" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="{Binding [proto.header], Source={x:Static core:Loc.I}}" Style="{StaticResource SectionTitle}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <Button x:Name="ProtoToggle" Style="{StaticResource GhostBtn}" Padding="6,1" Margin="-6,0,6,0" VerticalAlignment="Center" Click="ProtoToggle_Click">
+                            <TextBlock x:Name="ProtoToggleText" FontWeight="SemiBold" FontSize="12.5" />
+                        </Button>
                         <RadioButton Style="{StaticResource TabBtn}" GroupName="proto" IsChecked="{Binding ShowRuns}">
                             <TextBlock Text="{Binding [proto.runs], Source={x:Static core:Loc.I}}" FontSize="12.5" />
                         </RadioButton>

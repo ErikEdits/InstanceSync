@@ -361,12 +361,15 @@ public sealed class Journal
     {
         var res = new UndoResult { Runs = 1 };
         var ops = ReadOps(run);
+        // one kept version can belong to several written files (the same server list in 7 instances)
+        var shared = ops.Where(o => o.Type == JournalOpType.FileWrite && o.Backup != null)
+            .GroupBy(o => o.Backup!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
         progress?.BeginItem(Loc.T("undo.progress", run.Start), ops.Count, 0);
         for (int i = ops.Count - 1; i >= 0; i--)
         {
             var op = ops[i];
             progress?.Next(op.Path);
-            try { UndoOp(op, trash, res); }
+            try { UndoOp(op, trash, res, shared); }
             catch (Exception ex)
             {
                 res.Failed++;
@@ -393,7 +396,7 @@ public sealed class Journal
         return res;
     }
 
-    static void UndoOp(JournalOp op, Trash trash, UndoResult res)
+    static void UndoOp(JournalOp op, Trash trash, UndoResult res, Dictionary<string, int> shared)
     {
         switch (op.Type)
         {
@@ -475,7 +478,16 @@ public sealed class Journal
                 {
                     if (!File.Exists(op.Backup)) { res.Missing++; break; }
                     TakeAway(op, trash, res, ours, count: false);
-                    PathUtil.MoveFile(op.Backup, op.Path);
+                    if (shared.TryGetValue(op.Backup, out var n) && n > 1)
+                    {
+                        // still needed by another file of this run
+                        shared[op.Backup] = n - 1;
+                        var tmp = op.Path + ".isync-tmp";
+                        File.Copy(op.Backup, tmp, overwrite: true);
+                        File.SetLastWriteTimeUtc(tmp, File.GetLastWriteTimeUtc(op.Backup));
+                        File.Move(tmp, op.Path, overwrite: true);
+                    }
+                    else PathUtil.MoveFile(op.Backup, op.Path);
                     res.Restored++;
                 }
                 else TakeAway(op, trash, res, ours);
@@ -546,6 +558,7 @@ public sealed class RunWriter : IDisposable
     StreamWriter? _ops;
     string _dir = "";
     int _store;
+    readonly Dictionary<string, string> _keptBySha = new(StringComparer.Ordinal);
     DateTime _lastSave = DateTime.MinValue;
 
     readonly DateTime _start = DateTime.Now;
@@ -584,6 +597,23 @@ public sealed class RunWriter : IDisposable
             Directory.CreateDirectory(dir);
             return Path.Combine(dir, $"{++_store:D6}-{PathUtil.SafeName(name)}");
         }
+    }
+
+    /// <summary>
+    /// Keeps the current version of a small file before it is overwritten. The same content is kept only once per
+    /// run: a server list written to 7 instances needs one copy, not 7.
+    /// </summary>
+    public string KeepCopy(string path)
+    {
+        var data = File.ReadAllBytes(path);
+        var sha = Journal.Sha(data);
+        lock (_lock)
+            if (_keptBySha.TryGetValue(sha, out var known) && File.Exists(known)) return known;
+        var dst = NewStorePath(Path.GetFileName(path));
+        File.WriteAllBytes(dst, data);
+        File.SetLastWriteTimeUtc(dst, File.GetLastWriteTimeUtc(path));
+        lock (_lock) _keptBySha[sha] = dst;
+        return dst;
     }
 
     public void Add(JournalOp op, string instanceId)
