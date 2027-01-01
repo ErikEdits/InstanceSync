@@ -22,6 +22,9 @@ public partial class SettingsWindow : Window
         TrashDaysBox.Text = cfg.TrashDays.ToString();
         ConfirmBigBox.Text = cfg.ConfirmAboveMb.ToString();
         NotifyBox.IsChecked = cfg.Notify;
+        PacksMatchBox.IsChecked = cfg.PacksMatchVersion;
+        OwnPacksBox.IsChecked = cfg.OwnPacksAnyVersion;
+        OwnPacksBox.IsEnabled = cfg.PacksMatchVersion;
         AboutText.Text = Loc.T("settings.about", Ui.Version) + " · github.com/ErikEdits/InstanceSync";
     }
 
@@ -32,11 +35,15 @@ public partial class SettingsWindow : Window
         if (int.TryParse(TrashDaysBox.Text.Trim(), out var days)) cfg.TrashDays = Math.Clamp(days, 1, 365);
         if (int.TryParse(ConfirmBigBox.Text.Trim(), out var mb)) cfg.ConfirmAboveMb = Math.Clamp(mb, 0, 1_000_000);
         cfg.Notify = NotifyBox.IsChecked == true;
+        cfg.PacksMatchVersion = PacksMatchBox.IsChecked == true;
+        cfg.OwnPacksAnyVersion = OwnPacksBox.IsChecked == true;
         try { Autostart.Set(AutostartBox.IsChecked == true); }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "InstanceSync", MessageBoxButton.OK, MessageBoxImage.Warning); }
         _svc.ApplyConfig(cfg);
         DialogResult = true;
     }
+
+    void PacksMatch_Click(object sender, RoutedEventArgs e) => OwnPacksBox.IsEnabled = PacksMatchBox.IsChecked == true;
 
     void OpenData_Click(object sender, RoutedEventArgs e)
     {

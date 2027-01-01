@@ -42,6 +42,28 @@ switched on in the game (`options.txt`, Iris/Oculus/OptiFine settings), the vers
 instance, the version made for the instance's Minecraft version, the newest one. The others can be moved to the
 trash with one click, only in that instance. The clean-up is in the log and can be undone.
 
+## Packs for other Minecraft versions
+
+When a resource or shader pack goes into an instance with another Minecraft version (for example from a 1.21.11
+instance into a 26.3 one), InstanceSync checks whether it fits:
+
+- **Packs on Modrinth**: the target gets the version made for its Minecraft version. If the same file fits both,
+  it is copied as it is. Otherwise the right version is loaded from Modrinth and checked against Modrinth's hashes.
+  If Modrinth has no version for that Minecraft version, the pack does not come.
+- **Own packs** (not on Modrinth): their `pack.mcmeta` decides. They are copied if it allows that Minecraft version,
+  or if nothing can tell (no `pack.mcmeta`, shader packs). With the switch *Also copy own packs …* in the settings
+  they are copied in any case.
+- Instances with the same version get the file as it is. Instances without a fixed version (`.minecraft`, which plays
+  a different version per profile) get every pack as it is.
+- A loaded version stays in its instance; it is not copied back into the others. Removing it (or the pack it stands
+  for) removes the pack everywhere, as usual.
+- The same Modrinth pack under two names comes only once.
+- For this, InstanceSync sends the hashes of the pack files, the Minecraft version and the loader to the Modrinth API
+  (like the Modrinth App does). Nothing else is sent. If Modrinth cannot be reached, these packs wait for the next
+  sync. The answers are kept in `%APPDATA%\InstanceSync\modrinth-cache.json`.
+- The whole check can be switched off in the settings. Packs that are already in an instance are never replaced or
+  deleted by it.
+
 ## Modrinth App: "the updated filename belongs to another content item"
 
 The Modrinth App keeps a record of every file in its instances. When a pack disappears (deleted by InstanceSync, by
@@ -180,6 +202,13 @@ LabyMod, NoRisk, Prism und weitere.
   Die anderen kommen auf Knopfdruck in den Papierkorb, nur in dieser Instanz. Rückgängig geht.
 - Ein Versionswechsel in einer Instanz (z. B. ein Update in der Modrinth App) bleibt in dieser Instanz. In den
   anderen wird nichts gelöscht.
+- Packs für andere Minecraft-Versionen: Kommt ein Resource- oder Shaderpack in eine Instanz mit einer anderen
+  Minecraft-Version, bekommt sie die Version dafür. Passt dieselbe Datei, wird sie kopiert. Sonst wird die passende
+  Version von Modrinth geladen und geprüft. Gibt es auf Modrinth keine Version dafür, kommt das Pack nicht.
+  Eigene Packs (nicht auf Modrinth) kommen, wenn ihre `pack.mcmeta` die Version erlaubt oder nichts dagegen sagt.
+  Mit dem Schalter in den Einstellungen kommen sie immer. Instanzen mit derselben Version und `.minecraft`
+  bekommen alles wie es ist. Eine geladene Version bleibt in ihrer Instanz. Wird sie gelöscht, verschwindet das Pack
+  überall. Dafür gehen nur die Prüfsummen der Pack-Dateien, die Minecraft-Version und der Loader an die Modrinth-API.
 - **Modrinth reparieren**: entfernt alte Einträge von Packs, die es nicht mehr gibt, aus der Datenbank der Modrinth
   App. Sie blockieren Updates mit „the updated filename belongs to another content item“. Nur Resource-, Shader- und
   Datapacks, keine Mods, und nur bei geschlossener Modrinth App. Entfernt InstanceSync selbst ein Pack aus einer

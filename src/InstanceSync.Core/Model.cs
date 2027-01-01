@@ -8,6 +8,9 @@ public sealed class Instance
     public required string GameDir { get; init; }
     public string Id => PathUtil.Key(GameDir);
     public string? McVersion { get; set; }
+    /// <summary>The version comes from the launcher's own data, so it is the instance's one version. Guessed from the
+    /// last log (.minecraft plays a different version per profile) it is not.</summary>
+    public bool McFixed { get; set; }
     public string? Loader { get; set; }
     public bool IsCustom { get; init; }
     /// <summary>Other clients that also play in this folder (e.g. Lunar, Feather use .minecraft).</summary>

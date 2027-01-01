@@ -213,7 +213,10 @@ public static class LauncherScanner
                     Add(new Instance { Launcher = Loc.T("launcher.custom"), Name = NiceName(dir), GameDir = PathUtil.Normalize(dir), IsCustom = true });
 
         foreach (var inst in found.Values)
+        {
+            inst.McFixed = inst.McVersion != null;
             if (inst.McVersion == null || inst.Loader == null) GuessVersionFromLog(inst);
+        }
 
         return found.Values
             .OrderBy(i => i.IsCustom ? 99 : LauncherOrder(i.Launcher)).ThenBy(i => i.Launcher, StringComparer.OrdinalIgnoreCase)

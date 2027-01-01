@@ -26,6 +26,11 @@ public sealed class AppConfig
     public bool Notify { get; set; } = true;
     /// <summary>"instance id|folder|pack" of double pack versions the user chose to keep (no banner for them).</summary>
     public List<string> KeepDuplicates { get; set; } = [];
+    /// <summary>Resource and shader packs for instances with another Minecraft version: the right version comes from
+    /// Modrinth, a pack without one does not come; own packs only if their pack.mcmeta allows it.</summary>
+    public bool PacksMatchVersion { get; set; } = true;
+    /// <summary>Own packs (not on Modrinth) also come when their pack.mcmeta names other versions.</summary>
+    public bool OwnPacksAnyVersion { get; set; }
     public bool TrayHintShown { get; set; }
 
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
@@ -51,6 +56,7 @@ public sealed class AppConfig
         OptionCategories.Order().SequenceEqual(o.OptionCategories.Order()) &&
         CustomFolders.Order().SequenceEqual(o.CustomFolders.Order()) &&
         SyncAllWorlds == o.SyncAllWorlds &&
+        PacksMatchVersion == o.PacksMatchVersion && OwnPacksAnyVersion == o.OwnPacksAnyVersion &&
         Worlds.Order().SequenceEqual(o.Worlds.Order());
 
     public bool WorldWanted(string key) => SyncAllWorlds || Worlds.Contains(key);

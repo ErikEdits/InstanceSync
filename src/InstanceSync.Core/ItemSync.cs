@@ -36,6 +36,12 @@ public sealed class SyncContext
     public Action<Instance, string>? Removed { get; init; }
     /// <summary>Bytes this run already copies (or is allowed to copy).</summary>
     public long BigUsed { get; set; }
+    /// <summary>Resource and shader packs for instances with another Minecraft version are checked (see
+    /// <see cref="AppConfig.PacksMatchVersion"/>).</summary>
+    public bool MatchMc { get; init; }
+    public bool OwnPacksAnyVersion { get; init; }
+    /// <summary>Asks Modrinth which version fits (null: no pack counts as known on Modrinth).</summary>
+    public PackLookup? Modrinth { get; init; }
 }
 
 /// <summary>What one sync (or preview) of one item did.</summary>
@@ -55,6 +61,12 @@ public sealed class ItemResult
     public int BigWaitingFiles { get; set; }
     /// <summary>Packs not copied because the instance already has another version of them.</summary>
     public int OtherVersion { get; set; }
+    /// <summary>Packs not copied because they do not fit the instance's Minecraft version.</summary>
+    public int OtherMc { get; set; }
+    /// <summary>Packs for another Minecraft version that wait because Modrinth could not be asked.</summary>
+    public int McWaiting { get; set; }
+    /// <summary>Of the copies: loaded from Modrinth in the version for the instance's Minecraft version.</summary>
+    public int Downloads { get; set; }
     public long Bytes { get; set; }
     /// <summary>Stopped by "pause" before everything was done.</summary>
     public bool Stopped { get; set; }
@@ -70,12 +82,12 @@ public sealed class ItemResult
     public Dictionary<string, (Instance Instance, int Count)> InUse { get; } = new(StringComparer.Ordinal);
     public bool HasChanges => Copies + Deletes + Replaced + Touched > 0;
 
-    public readonly record struct Mark(int Copies, int Deletes, int Replaced, int Touched, long Bytes, int Lines);
-    public Mark Snapshot() => new(Copies, Deletes, Replaced, Touched, Bytes, Lines.Count);
+    public readonly record struct Mark(int Copies, int Deletes, int Replaced, int Touched, long Bytes, int Lines, int Downloads);
+    public Mark Snapshot() => new(Copies, Deletes, Replaced, Touched, Bytes, Lines.Count, Downloads);
     /// <summary>Takes back the counts and lines of an operation that did not happen after all.</summary>
     public void Rollback(Mark m)
     {
-        Copies = m.Copies; Deletes = m.Deletes; Replaced = m.Replaced; Touched = m.Touched; Bytes = m.Bytes;
+        Copies = m.Copies; Deletes = m.Deletes; Replaced = m.Replaced; Touched = m.Touched; Bytes = m.Bytes; Downloads = m.Downloads;
         if (Lines.Count > m.Lines) Lines.RemoveRange(m.Lines, Lines.Count - m.Lines);
     }
 
@@ -250,6 +262,8 @@ public static class ItemSync
             });
         }
         if (replicas.Count < 2) return result;
+        var packs = item.Id is "resourcepacks" or "shaderpacks";
+        if (packs) VariantsGone(st, scans);
 
         // (instance, key) → same content as the winning version; remembered so it is not hashed twice
         var same = new Dictionary<(string, string), bool>();
@@ -264,7 +278,7 @@ public static class ItemSync
             AllowMassDelete = r => ctx.AllowMassDelete(stateKey, r.Id),
         });
         result.Held.AddRange(res.Held);
-        if (item.Id is "resourcepacks" or "shaderpacks") KeepOneVersion(ctx, result, relRoot, res, scans, st);
+        var downloads = packs ? KeepOneVersion(ctx, result, item, relRoot, res, replicas, roots, scans, st) : [];
 
         int opsTotal = 0, copyFiles = 0;
         long bytesTotal = 0, copyBytes = 0;
@@ -288,6 +302,14 @@ public static class ItemSync
                 copyBytes += se.Size;
                 copyFiles++;
             }
+        foreach (var dl in downloads)
+        {
+            opsTotal++;
+            bytesTotal += dl.Version.File.Size;
+            copyBytes += dl.Version.File.Size;
+            copyFiles++;
+            result.Need(roots[dl.Target.Id], dl.Version.File.Size);
+        }
         if (!CheckSpace(ctx, result)) return result;
         if (!ctx.DryRun && maybeSame.Count > 0 && ctx.BigUsed + copyBytes > ctx.BigLimit)
         {
@@ -441,9 +463,68 @@ public static class ItemSync
             }
             if (result.Stopped) break;
         }
+        if (!result.Stopped) LoadDownloads(ctx, result, item, stateKey, relRoot, downloads, roots, scans, st);
 
         if (!ctx.DryRun) Reconciler.Commit(st, replicas, res);
         return result;
+    }
+
+    /// <summary>Loads the packs for other Minecraft versions from Modrinth (or copies the same file from an instance
+    /// that has it already) and checks every file against its hash.</summary>
+    static void LoadDownloads(SyncContext ctx, ItemResult result, SyncItemDef item, string stateKey, string relRoot,
+        List<PackDownload> downloads, Dictionary<string, string> roots, Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st)
+    {
+        foreach (var dl in downloads)
+        {
+            if (ctx.Stopping) { result.Stopped = true; break; }
+            var t = dl.Target;
+            var f = dl.Version.File;
+            var shown = Path.Combine(relRoot, f.FileName);
+            var dst = Path.Combine(roots[t.Id], f.FileName);
+            var mark = result.Snapshot();
+            result.Copies++;
+            result.Downloads++;
+            result.Bytes += f.Size;
+            result.Line(Loc.T("line.download", shown, t.Instance.Name, t.Instance.McVersion ?? "?", dl.OriginShown));
+            if (ctx.DryRun) continue;
+            ctx.Progress?.Next(dst);
+            var tmp = dst + ".isync-tmp";
+            string? created = null;
+            try
+            {
+                if (File.Exists(dst)) throw new IOException(Loc.T("log.downloadExists"));
+                created = EnsureDir(Path.GetDirectoryName(dst)!);
+                // the same file in another instance (a second instance with this Minecraft version): no download
+                var local = scans.Where(s => s.Key != t.Id && s.Value.TryGetValue(dl.Key, out var e) && e.Size == f.Size)
+                    .Select(s => Path.Combine(roots[s.Key], s.Value[dl.Key].Rel))
+                    .FirstOrDefault(p => ctx.Modrinth?.Sha1(p) == f.Sha1);
+                if (local != null) File.Copy(local, tmp, overwrite: true);
+                else ctx.Modrinth!.Api.Download(f, tmp);
+                var len = new FileInfo(tmp).Length;
+                if (len != f.Size || !ModrinthApis.Sha1Of(tmp).Equals(f.Sha1, StringComparison.OrdinalIgnoreCase) ||
+                    (f.Sha512 != null && !ModrinthApis.Sha512Of(tmp).Equals(f.Sha512, StringComparison.OrdinalIgnoreCase)))
+                    throw new IOException(Loc.T("log.downloadBad"));
+                File.SetLastWriteTimeUtc(tmp, dl.Version.Published);
+                File.Move(tmp, dst);
+                var jop = NewOp(item, stateKey, dl.Key, t.Instance, dst, shown);
+                jop.Type = JournalOpType.Copy;
+                jop.From = "Modrinth";
+                jop.Size = f.Size;
+                jop.Mtime = dl.Version.Published.Ticks;
+                jop.CreatedDir = created;
+                ctx.Journal?.Add(jop, t.Id);
+                if (!st.Variants.TryGetValue(t.Id, out var vars)) st.Variants[t.Id] = vars = new Dictionary<string, List<string>>();
+                vars[dl.Key] = [.. dl.Origins];
+            }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
+                try { if (created != null && !Directory.EnumerateFileSystemEntries(created, "*", SearchOption.AllDirectories).Any(File.Exists)) Directory.Delete(created, true); }
+                catch { /* ignore */ }
+                Fail(ctx, result, mark, item, f.FileName, t.Instance, ex);
+            }
+            ctx.Progress?.Finished(f.Size);
+        }
     }
 
     static string TopOf(string key)
@@ -454,16 +535,58 @@ public static class ItemSync
 
     static string FirstPart(string rel) => rel.Replace('\\', '/').Split('/')[0];
 
+    /// <summary>A pack that comes from Modrinth in the version for the target's Minecraft version.</summary>
+    sealed class PackDownload
+    {
+        public required Replica Target { get; init; }
+        public required MrVersion Version { get; init; }
+        /// <summary>Keys of the packs it stands for (their version for another Minecraft version).</summary>
+        public required List<string> Origins { get; init; }
+        public required string OriginShown { get; init; }
+        public string Key => PathUtil.RelKey(Version.File.FileName);
+    }
+
+    /// <summary>A pack (top-level entry) that would come into an instance that does not have it yet.</summary>
+    sealed class Candidate
+    {
+        public required Replica Target { get; init; }
+        public required string Top { get; init; }
+        public required string Shown { get; init; }
+        public required Replica Source { get; init; }
+        /// <summary>The pack in the source instance (a .zip or a pack folder).</summary>
+        public required string SourcePath { get; init; }
+        public PackVersions.Family? Family { get; init; }
+        public DateTime Time { get; set; }
+        public List<(Decision D, Op Op)> Ops { get; } = [];
+        public string? Sha1 { get; set; }
+        /// <summary>The Modrinth version the source file is.</summary>
+        public MrVersion? Known { get; set; }
+        /// <summary>Load this instead of copying the source file.</summary>
+        public MrVersion? Download { get; set; }
+        /// <summary>2 = known to fit the target's Minecraft version, 1 = nobody can tell, 0 = copied against its pack.mcmeta.</summary>
+        public int Rank { get; set; } = 1;
+        /// <summary>Why it does not come (shown in the preview).</summary>
+        public string? Skip { get; set; }
+        /// <summary>The target has another version of it already.</summary>
+        public string? Other { get; set; }
+        /// <summary>Modrinth could not be asked: tried again next run.</summary>
+        public bool Wait { get; set; }
+        public string Name => Download?.File.FileName ?? Shown;
+    }
+
     /// <summary>
     /// Resource and shader packs: an instance that already has some version of a pack gets no other version of it
     /// (it keeps LIGHT-Shaders 1.9.1; 1.9.0 and 1.9.2 from other instances are not added). An instance without any
-    /// version gets only the newest one. This rule never deletes or replaces anything. A skipped copy is simply
+    /// version gets only one: with <see cref="SyncContext.MatchMc"/> the one for its Minecraft version (from Modrinth
+    /// if needed), else the newest. These rules never delete or replace anything. A skipped copy is simply
     /// not done, so the next run skips it again and nothing is ever deleted because of it.
     /// </summary>
-    static void KeepOneVersion(SyncContext ctx, ItemResult result, string relRoot, DecideResult res,
-        Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st)
+    static List<PackDownload> KeepOneVersion(SyncContext ctx, ItemResult result, SyncItemDef item, string relRoot, DecideResult res,
+        IReadOnlyList<Replica> replicas, Dictionary<string, string> roots, Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st)
     {
         SwitchStaysLocal(res, scans, st);
+        KeepVariantsLocal(res, scans, st);
+        DropOrphanVariants(res, replicas, scans, st);
         var deleted = new HashSet<(string, string)>();
         foreach (var d in res.Decisions)
             foreach (var op in d.Ops)
@@ -491,47 +614,251 @@ public static class ItemSync
         }
 
         // copies that would bring a pack into an instance that does not have this entry yet
-        var incoming = new Dictionary<(string Target, string Family), List<(string Top, int[] Version, DateTime Time, Decision D, Op Op, string Shown)>>();
+        var cands = new Dictionary<(string Target, string Top), Candidate>();
         foreach (var d in res.Decisions)
             foreach (var op in d.Ops)
             {
                 if (op.Type != OpType.Write || d.Source == null) continue;
                 var top = TopOf(d.Key);
                 if (present[op.Target.Id].Contains(top)) continue; // the same pack is there already: normal update
-                if (PackVersions.Of(top) is not { } f) continue;
-                var src = scans[d.Source.Id].TryGetValue(d.Key, out var e) ? e : null;
-                var k = (op.Target.Id, f.Name);
-                if (!incoming.TryGetValue(k, out var list)) incoming[k] = list = [];
-                list.Add((top, f.Version, src?.Mtime ?? DateTime.MinValue, d, op, src != null ? FirstPart(src.Rel) : top));
-            }
-
-        var byVersion = Comparer<int[]>.Create(PackVersions.Compare);
-        foreach (var ((target, family), list) in incoming)
-        {
-            string? keep = null;
-            var have = stays[target].GetValueOrDefault(family);
-            if (have == null || have.Count == 0)
-            {
-                // nothing of this pack there yet: only one version comes, the one made for the instance's Minecraft
-                // version if the names tell, else the newest
-                var mc = list[0].Op.Target.Instance.McVersion;
-                keep = list.OrderByDescending(x => PackVersions.McFit(x.Top, mc)).ThenByDescending(x => x.Version, byVersion)
-                    .ThenByDescending(x => x.Time).First().Top;
-            }
-            var counted = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var x in list)
-            {
-                if (x.Top == keep) continue;
-                x.D.Ops.Remove(x.Op);
-                if (!counted.Add(x.Top)) continue;
-                result.OtherVersion++;
-                if (ctx.DryRun)
+                if (!scans[d.Source.Id].TryGetValue(d.Key, out var e)) continue;
+                if (!cands.TryGetValue((op.Target.Id, top), out var c))
                 {
-                    var other = have is { Count: > 0 } ? string.Join(", ", have) : list.First(y => y.Top == keep).Shown;
-                    result.Line(Loc.T("line.otherVersion", Path.Combine(relRoot, x.Shown), x.Op.Target.Instance.Name, other));
+                    var shown = FirstPart(e.Rel);
+                    cands[(op.Target.Id, top)] = c = new Candidate
+                    {
+                        Target = op.Target, Top = top, Shown = shown, Source = d.Source,
+                        SourcePath = Path.Combine(roots[d.Source.Id], shown), Family = PackVersions.Of(top),
+                    };
+                }
+                if (e.Mtime > c.Time) c.Time = e.Mtime;
+                c.Ops.Add((d, op));
+            }
+        if (cands.Count == 0) return [];
+
+        foreach (var c in cands.Values)
+            if (c.Family is { } f && stays[c.Target.Id].TryGetValue(f.Name, out var have) && have.Count > 0)
+                c.Other = string.Join(", ", have);
+        if (ctx.MatchMc) CheckVersions(ctx, item, cands.Values.Where(c => c.Other == null).ToList(), roots, scans);
+
+        // one version per pack and instance (the same family by name, or the same Modrinth project)
+        var byVersion = Comparer<int[]>.Create(PackVersions.Compare);
+        var downloads = new List<PackDownload>();
+        foreach (var list in PackGroups(cands.Values))
+        {
+            var mc = list[0].Target.Instance.McVersion;
+            var keep = list.Where(c => c.Other == null && c.Skip == null && !c.Wait)
+                .OrderByDescending(c => c.Rank)
+                .ThenByDescending(c => PackVersions.McFit(c.Name, mc))
+                .ThenByDescending(c => PackVersions.Of(c.Name)?.Version ?? c.Family?.Version ?? [], byVersion)
+                .ThenByDescending(c => c.Time)
+                .FirstOrDefault();
+            foreach (var c in list)
+            {
+                if (c == keep && c.Download == null) continue;
+                foreach (var (d, op) in c.Ops) d.Ops.Remove(op);
+                if (c == keep)
+                {
+                    // the version for this Minecraft version comes from Modrinth instead
+                    var dl = downloads.FirstOrDefault(x => x.Target == c.Target && x.Key == PathUtil.RelKey(c.Download!.File.FileName));
+                    if (dl != null) { if (!dl.Origins.Contains(c.Top)) dl.Origins.Add(c.Top); continue; }
+                    if (present[c.Target.Id].Contains(PathUtil.RelKey(c.Download!.File.FileName)))
+                    {
+                        result.OtherVersion++;
+                        if (ctx.DryRun) result.Line(Loc.T("line.hasMatch", Path.Combine(relRoot, c.Shown), c.Target.Instance.Name, c.Download.File.FileName));
+                        continue;
+                    }
+                    downloads.Add(new PackDownload { Target = c.Target, Version = c.Download, Origins = [c.Top], OriginShown = c.Shown });
+                    continue;
+                }
+                var shown = Path.Combine(relRoot, c.Shown);
+                if (c.Wait)
+                {
+                    result.McWaiting++;
+                    if (ctx.DryRun) result.Line(Loc.T("line.modrinthWait", shown, c.Target.Instance.Name));
+                }
+                else if (c.Skip != null)
+                {
+                    result.OtherMc++;
+                    if (ctx.DryRun) result.Line(c.Skip);
+                }
+                else
+                {
+                    result.OtherVersion++;
+                    if (ctx.DryRun) result.Line(Loc.T("line.otherVersion", shown, c.Target.Instance.Name, c.Other ?? keep?.Name ?? ""));
                 }
             }
         }
+        if (ctx.Modrinth is { Offline: true } && result.McWaiting > 0 && !ctx.DryRun)
+        {
+            var text = Loc.T("log.modrinthOffline", result.McWaiting);
+            if (ctx.FirstNotice("modrinth-offline")) ctx.Log?.Invoke(LogLevel.Info, text);
+        }
+        return downloads;
+    }
+
+    /// <summary>Candidates per target that are the same pack: linked by family name or by Modrinth project.</summary>
+    static IEnumerable<List<Candidate>> PackGroups(IEnumerable<Candidate> all)
+    {
+        foreach (var perTarget in all.GroupBy(c => c.Target.Id))
+        {
+            var list = perTarget.ToList();
+            var parent = Enumerable.Range(0, list.Count).ToArray();
+            int Find(int i) => parent[i] == i ? i : parent[i] = Find(parent[i]);
+            var first = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < list.Count; i++)
+                foreach (var link in new[] { list[i].Family is { } f ? "f\n" + f.Name : null, list[i].Known is { } k ? "p\n" + k.ProjectId : null })
+                {
+                    if (link == null) continue;
+                    if (first.TryGetValue(link, out var j)) parent[Find(i)] = Find(j);
+                    else first[link] = i;
+                }
+            foreach (var g in Enumerable.Range(0, list.Count).GroupBy(Find))
+                yield return g.Select(i => list[i]).ToList();
+        }
+    }
+
+    /// <summary>
+    /// The Minecraft version check. A pack that goes into an instance with another (known) Minecraft version:
+    /// on Modrinth → the version for that Minecraft version (the same file if it fits, else loaded from Modrinth;
+    /// none → it does not come). Not on Modrinth → its pack.mcmeta decides (copied if it allows that version or
+    /// cannot tell; with <see cref="SyncContext.OwnPacksAnyVersion"/> always).
+    /// </summary>
+    static void CheckVersions(SyncContext ctx, SyncItemDef item, List<Candidate> list, Dictionary<string, string> roots,
+        Dictionary<string, Dictionary<string, FileEntry>> scans)
+    {
+        // .minecraft and co. play every version: they get everything as it is
+        var fixedOnes = list.Where(c => c.Target.Instance.McFixed && !string.IsNullOrWhiteSpace(c.Target.Instance.McVersion)).ToList();
+        if (fixedOnes.Count == 0) return;
+        bool SameVersion(Candidate c) => c.Source.Instance.McFixed &&
+                                         string.Equals(c.Source.Instance.McVersion, c.Target.Instance.McVersion, StringComparison.OrdinalIgnoreCase);
+        var need = fixedOnes.Where(c => !SameVersion(c)).ToList();
+        var look = ctx.Modrinth;
+
+        // which Modrinth project each pack is (also for the same version: one project comes only once)
+        foreach (var c in fixedOnes)
+        {
+            if (ctx.Stopping) return;
+            if (look != null && c.SourcePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(c.SourcePath))
+                c.Sha1 = look.Sha1(c.SourcePath);
+        }
+        look?.Identify(fixedOnes.Select(c => c.Sha1).OfType<string>());
+        foreach (var c in fixedOnes.Where(SameVersion))
+        {
+            c.Rank = 2; // it is used in an instance with this version
+            if (c.Sha1 != null && look!.TryKnown(c.Sha1, out var v)) c.Known = v;
+        }
+
+        foreach (var c in need)
+        {
+            var mc = c.Target.Instance.McVersion!;
+            var shown = Path.Combine(item.Paths[0], c.Shown);
+            if (c.Sha1 != null)
+            {
+                if (!look!.TryKnown(c.Sha1, out var mr)) { c.Wait = true; continue; }
+                c.Known = mr;
+                if (mr != null) continue;
+            }
+            // not on Modrinth: an own pack
+            var fmt = PackFormats.For(mc, data: false);
+            var range = item.Id == "resourcepacks" ? PackFormats.Read(c.SourcePath) : null; // shaders have no pack.mcmeta
+            if (fmt == null || range == null) c.Rank = 1;
+            else if (range.Value.Allows(fmt.Value)) c.Rank = 2;
+            else if (ctx.OwnPacksAnyVersion) c.Rank = 0;
+            else c.Skip = Loc.T("line.mcmetaNo", shown, c.Target.Instance.Name, mc, range.Value.ToString(), fmt.Value.ToString());
+        }
+
+        // the version for each Minecraft version (asked together per Minecraft version and loader)
+        var known = need.Where(c => c.Known != null && !c.Wait).ToList();
+        foreach (var g in known.GroupBy(c => (c.Target.Instance.McVersion!, string.Join(",", c.Known!.Loaders.Order(StringComparer.Ordinal)))))
+            look!.Latest(g.Select(c => c.Sha1!), g.First().Known!.Loaders, g.Key.Item1);
+        foreach (var c in known)
+        {
+            var mc = c.Target.Instance.McVersion!;
+            var shown = Path.Combine(item.Paths[0], c.Shown);
+            if (!look!.TryLatest(c.Sha1!, c.Known!.Loaders, mc, out var fit)) { c.Wait = true; continue; }
+            if (fit == null) { c.Skip = Loc.T("line.noMcVersion", shown, c.Target.Instance.Name, mc); continue; }
+            if (fit.File.Sha1.Equals(c.Sha1, StringComparison.OrdinalIgnoreCase)) { c.Rank = 2; continue; }
+            if (!SafePackName(fit.File.FileName) || fit.File.Size <= 0) { c.Skip = Loc.T("line.noMcVersion", shown, c.Target.Instance.Name, mc); continue; }
+            c.Download = fit;
+            c.Rank = 2;
+        }
+
+        // the same Modrinth project under another name already in the target
+        foreach (var g in fixedOnes.Where(c => c.Known != null && c.Skip == null && !c.Wait).GroupBy(c => c.Target.Id))
+        {
+            var files = scans[g.Key].Values.Select(e => FirstPart(e.Rel)).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(n => n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                .Select(n => (Name: n, Sha1: look!.Sha1(Path.Combine(roots[g.Key], n))))
+                .Where(x => x.Sha1 != null).ToList();
+            look!.Identify(files.Select(x => x.Sha1!));
+            var projects = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (name, sha1) in files)
+                if (look.TryKnown(sha1!, out var v) && v != null) projects.TryAdd(v.ProjectId, name);
+            foreach (var c in g)
+                if (projects.TryGetValue(c.Known!.ProjectId, out var have)) c.Other = have;
+        }
+    }
+
+    static bool SafePackName(string name) =>
+        name.Length is > 4 and < 200 && name == Path.GetFileName(name) && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
+        name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && !IsIgnoredFile(name) && name.Trim() == name && !name.EndsWith('.');
+
+    /// <summary>A pack loaded from Modrinth for one instance stays there: it is not copied into the others (they
+    /// have or get their own version).</summary>
+    static void KeepVariantsLocal(DecideResult res, Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st)
+    {
+        if (st.Variants.Count == 0) return;
+        foreach (var d in res.Decisions)
+        {
+            if (!d.Ops.Any(o => o.Type == OpType.Write)) continue;
+            var holders = scans.Where(s => s.Value.ContainsKey(d.Key)).Select(s => s.Key).ToList();
+            if (holders.Count == 0) continue;
+            if (!holders.All(h => st.Variants.TryGetValue(h, out var v) && v.ContainsKey(d.Key))) continue;
+            d.Ops.RemoveAll(o => o.Type == OpType.Write);
+        }
+    }
+
+    /// <summary>
+    /// Before the sync: a pack loaded from Modrinth that is gone from its instance counts as removing the packs it
+    /// stands for, so they go from the other instances too (unless that instance still has another version).
+    /// </summary>
+    static void VariantsGone(KeyedState st, Dictionary<string, Dictionary<string, FileEntry>> scans)
+    {
+        foreach (var (id, vars) in st.Variants.ToList())
+        {
+            if (!scans.TryGetValue(id, out var scan)) continue; // not read this time
+            foreach (var (key, origins) in vars.ToList())
+            {
+                if (scan.ContainsKey(key)) continue;
+                vars.Remove(key);
+                if (!st.Seen.TryGetValue(id, out var seen)) st.Seen[id] = seen = new Dictionary<string, string>();
+                foreach (var o in origins)
+                    if (st.Base.TryGetValue(o, out var b) && b != null && !seen.ContainsKey(o)) seen[o] = b;
+            }
+            if (vars.Count == 0) st.Variants.Remove(id);
+        }
+    }
+
+    /// <summary>A pack removed everywhere takes its loaded versions for other Minecraft versions with it.</summary>
+    static void DropOrphanVariants(DecideResult res, IReadOnlyList<Replica> replicas, Dictionary<string, Dictionary<string, FileEntry>> scans, KeyedState st)
+    {
+        if (st.Variants.Count == 0) return;
+        var byKey = res.Decisions.ToDictionary(d => d.Key, StringComparer.Ordinal);
+        bool GoesNow(string k) => byKey.TryGetValue(k, out var d) && d.NewValue == null && st.Base.TryGetValue(k, out var b) && b != null;
+        bool StillThere(string k) => !GoesNow(k) && scans.Values.Any(s => s.ContainsKey(k));
+        foreach (var vars in st.Variants.Values)
+            foreach (var (key, origins) in vars)
+            {
+                if (!origins.Any(GoesNow) || origins.Any(StillThere)) continue;
+                if (!byKey.TryGetValue(key, out var d) || d.NewValue == null) continue;
+                d.NewValue = null;
+                d.Source = null;
+                d.Ops.Clear();
+                foreach (var r in replicas)
+                    if (r.Current != null && r.CanWrite && !res.IsHeld(r, key) && r.Current.ContainsKey(key))
+                        d.Ops.Add(new Op { Target = r, Type = OpType.Delete, TrashOld = true });
+            }
     }
 
     /// <summary>

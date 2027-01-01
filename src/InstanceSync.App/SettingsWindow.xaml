@@ -47,6 +47,17 @@
             </CheckBox>
         </Border>
 
+        <Border Style="{StaticResource RowBorder}" Padding="16,11">
+            <StackPanel>
+                <CheckBox x:Name="PacksMatchBox" Click="PacksMatch_Click">
+                    <TextBlock Text="{Binding [settings.packsMatch], Source={x:Static core:Loc.I}}" TextWrapping="Wrap" />
+                </CheckBox>
+                <CheckBox x:Name="OwnPacksBox" Margin="22,8,0,0">
+                    <TextBlock Text="{Binding [settings.ownPacks], Source={x:Static core:Loc.I}}" TextWrapping="Wrap" />
+                </CheckBox>
+            </StackPanel>
+        </Border>
+
         <Border Style="{StaticResource RowBorder}" Padding="10,7,16,9">
             <StackPanel>
                 <Button Style="{StaticResource GhostBtn}" HorizontalAlignment="Left" Margin="0"

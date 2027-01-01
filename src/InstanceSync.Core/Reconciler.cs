@@ -14,6 +14,9 @@ public sealed class KeyedState
     public Dictionary<string, Dictionary<string, string>> Seen { get; set; } = new();
     /// <summary>Extra data for keys whose content is not a file (server list entries as base64 NBT).</summary>
     public Dictionary<string, string> Payload { get; set; } = new();
+    /// <summary>Packs loaded from Modrinth in the version for one instance's Minecraft version (instance id → key of
+    /// the loaded file → keys of the packs it stands for). They stay in that instance and go when those packs go.</summary>
+    public Dictionary<string, Dictionary<string, List<string>>> Variants { get; set; } = new();
 }
 
 public sealed class SyncState

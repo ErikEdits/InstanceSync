@@ -70,10 +70,16 @@ public partial class PreviewWindow : Window
             var bytes = group.Sum(r => r.Bytes);
             var touched = group.Sum(r => r.Touched);
             var otherVersion = group.Sum(r => r.OtherVersion);
+            var otherMc = group.Sum(r => r.OtherMc);
+            var downloads = group.Sum(r => r.Downloads);
+            var mcWaiting = group.Sum(r => r.McWaiting);
             var row = new PreviewRowVm { Name = name };
             if (copies > 0) row.Chips.Add(Chip(Loc.T("preview.copy", copies, PathUtil.FormatBytes(bytes)), "Accent"));
             if (touched > 0) row.Chips.Add(Chip(Loc.T("preview.touch", touched), "Faint"));
+            if (downloads > 0) row.Chips.Add(Chip(Loc.T("preview.downloads", downloads), "Accent"));
             if (otherVersion > 0) row.Chips.Add(Chip(Loc.T("preview.otherVersion", otherVersion), "Faint"));
+            if (otherMc > 0) row.Chips.Add(Chip(Loc.T("preview.otherMc", otherMc), "Faint"));
+            if (mcWaiting > 0) row.Chips.Add(Chip(Loc.T("preview.mcWaiting", mcWaiting), "Info"));
             if (replaced > 0) row.Chips.Add(Chip(Loc.T("preview.replace", replaced), "Warn"));
             if (deletes > 0) row.Chips.Add(Chip(Loc.T("preview.delete", deletes), "Danger"));
             if (held > 0) row.Chips.Add(Chip(Loc.T("preview.held", held), "Danger"));

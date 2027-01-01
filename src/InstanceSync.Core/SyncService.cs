@@ -46,7 +46,13 @@ public sealed class SyncService : IDisposable
         Trash = new Trash();
         Journal = new Journal();
         Loc.I.Language = _config.Language;
+        PackFormats.JarFolders = () => PackFormats.DefaultJarFolders(SystemDirs.Current());
+        PackFormats.Reset();
+        Modrinth = new PackLookup(ModrinthApis.Create(), Path.Combine(AppPaths.Home, "modrinth-cache.json"));
     }
+
+    /// <summary>Asks Modrinth which pack version fits which Minecraft version (tests put in a fake).</summary>
+    public PackLookup Modrinth { get; set; }
 
     public Trash Trash { get; }
     public Journal Journal { get; }
@@ -405,12 +411,17 @@ public sealed class SyncService : IDisposable
                 DryRun = true,
                 IsRunning = IsInstanceRunning,
                 FreeSpace = Free,
+                MatchMc = cfg.PacksMatchVersion,
+                OwnPacksAnyVersion = cfg.OwnPacksAnyVersion,
+                Modrinth = Modrinth,
             };
+            Modrinth.BeginRun();
             var instances = SelectedInstances(cfg);
             var results = new List<ItemResult>();
             if (instances.Count < 2) return results;
             foreach (var item in cfg.ActiveItems())
                 results.AddRange(ItemSync.Run(ctx, item, instances, cfg));
+            Modrinth.Save();
             return results;
         }
     }
@@ -466,7 +477,11 @@ public sealed class SyncService : IDisposable
                     FreeSpace = Free,
                     BigLimit = UserTriggers.Contains(trigger) || cfg.ConfirmAboveMb <= 0 ? long.MaxValue : cfg.ConfirmAboveMb * 1024L * 1024L,
                     Removed = NoteRemoved,
+                    MatchMc = cfg.PacksMatchVersion,
+                    OwnPacksAnyVersion = cfg.OwnPacksAnyVersion,
+                    Modrinth = Modrinth,
                 };
+                Modrinth.BeginRun();
                 for (int i = 0; i < items.Count; i++)
                 {
                     var item = items[i];
@@ -505,6 +520,7 @@ public sealed class SyncService : IDisposable
                     _state.Save(AppPaths.StateFile); // after every item, so a stop or crash keeps what is done
                 }
                 if (ctx.Halted) stopped = true;
+                Modrinth.Save();
                 try { TidyModrinth(writer); }
                 catch (Exception ex) { Log(LogLevel.Warn, Loc.T("log.modrinthFailed", ex.Message)); }
                 _state.Save(AppPaths.StateFile);
@@ -591,6 +607,7 @@ public sealed class SyncService : IDisposable
         st.Base.Remove(key);
         st.Payload.Remove(key);
         foreach (var seen in st.Seen.Values) seen.Remove(key);
+        foreach (var v in st.Variants.Values) v.Remove(key); // a loaded pack that was taken back is no removal
     }
 
     // ------------------------------------------------------------------------------------------- internals
